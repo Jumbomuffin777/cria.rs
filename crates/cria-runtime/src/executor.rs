@@ -151,6 +151,50 @@ pub trait Executor {
         Ok(Vec::new())
     }
 
+    /// Raw unnormalized token embedding vector from `embed_tokens.weight`, as read by DFlash-2.
+    fn raw_embedding(&self, _token: u32) -> Result<Vec<f32>, RuntimeError> {
+        Err(RuntimeError::Model(
+            "this engine does not expose raw embeddings".into(),
+        ))
+    }
+
+    /// Apply the target model's raw `lm_head` (without output multiplier or logit softcapping)
+    /// on the host to one or more flattened hidden vectors.
+    fn project_lm_head_host(&self, _hidden: &[f32]) -> Result<Vec<f32>, RuntimeError> {
+        Err(RuntimeError::Model(
+            "this engine does not expose host lm_head projection".into(),
+        ))
+    }
+
+    /// Device handle holding watched streams of the last step:
+    /// `(handle, num_watched_layers, max_rows, hidden_width)` with layout `[layer, row, hidden]`.
+    fn watched_device(&self) -> Option<(&cubecl::server::Handle, usize, usize, usize)> {
+        None
+    }
+
+    /// Device compute client and stream owned by this executor, when running on GPU.
+    /// Companion GPU drafters (such as DFlash-2) must run on this client and stream so
+    /// shared handles (`watched_device`, `project_lm_head_device`) stay strictly ordered.
+    fn device_stream(
+        &self,
+    ) -> Option<(
+        cubecl::prelude::Client,
+        cubecl_environment::stream::StreamId,
+    )> {
+        None
+    }
+
+    /// Apply the target model's raw `lm_head` on device (`x: [capacity, hidden]` ->
+    /// `out: [capacity, vocab]`), returning `Ok(true)` if executed on device.
+    fn project_lm_head_device(
+        &self,
+        _x: &cubecl::server::Handle,
+        _out: &cubecl::server::Handle,
+        _rows: &cria_kernels::batch::gemm::RowCount,
+    ) -> Result<bool, RuntimeError> {
+        Ok(false)
+    }
+
     /// Stop or resume moving often used experts to the device. The CPU rounds sums differently, so
     /// answers only repeat bit for bit while every expert stays where it is.
     fn keep_experts_in_place(&mut self, _fixed: bool) {}

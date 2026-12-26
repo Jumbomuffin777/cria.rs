@@ -12,7 +12,9 @@ A model can be described correctly and still fail on a device. So this page keep
 | Model | Level | Headers | Small model against the official code | Differences on CUDA, a Radeon and Arc |
 |---|---|---|---|---|
 | `Qwen/Qwen4-35B-A3B` | **Real weights** | 64,361 tensors | see [the baseline](qwen4-baseline.md) and [the measurements](v0.4-benchmarks.md) | [CUDA](qwen4-baseline.md), [Radeon](v0.4-benchmarks.md#vulkan-on-a-radeon) and [Arc](intel-arc.md#real-weights) |
-| `meta-models/Muse-Glimmer-1.5-30B-NVFP4` | **[Real weights](#real-weights)** | 2,778 tensors | 50 of 50 top tokens | 4.0e-6, 4.4e-6 and 3.7e-6 |
+| `meta-models/Muse-Glimmer-1.5-30B-NVFP4` | **[Real weights](#real-weights)** | 2,778 tensors | 50 of 50 top tokens | 2.4e-6, 2.5e-6 and 3.0e-6 |
+| `meta-models/Muse-Glimmer-1.5-30B-INT4` | Pretested | 2,772 tensors | 14 of 14 top tokens | 2.1e-6, 1.7e-6 and 2.3e-6 |
+| `meta-models/Muse-Glimmer-1.5-30B-{BF16,NVFP4,INT4}-assistant` | **[Real weights](#dflash-2-drafters)** | DFlash-2 | matches `z-lab/dflash` (`1.5e-6`–`3.1e-6`) | 9.0e-7–1.4e-6 (CUDA, Radeon, Arc) |
 | `nvidia/Nemotron-Labs-Cascade-3-30B-A3B` | Pretested | 6,243 tensors | 50 of 50 top tokens | 8.2e-7, 7.5e-7 and 8.0e-7 |
 | `nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16` | **[Real weights](#real-weights)** | 774 tensors | 50 of 50 top tokens, with 1, 2 and 3 passes and with shared keys | 9.6e-7, 9.3e-7 and 9.5e-7 |
 | `mistralai/NemoChonk-Nano-95B-A7B-Preview` | Pretested | 60,861 tensors | 50 of 50 top tokens, and 48 of 48 from the draft layers | 1.2e-6, 1.5e-6 and 1.5e-6 |
@@ -52,7 +54,7 @@ Qwen4 keeps its own engine. It shares the checkpoint reader, the packer and the 
 | Dory2.0, 4 passes | 158 | 158 top tokens, 2.2e-5 | 158 top tokens, 2.1e-5 | 158 top tokens, 2.2e-5 |
 | Dory2.0, long text | the last 128 | 128 top tokens, 4.6e-5 | 128 top tokens, 4.7e-5 | 128 top tokens, 4.7e-5 |
 | Muse Glimmer | 379 | 379 top tokens, 1.8e-5 | 379 top tokens, 2.1e-5 | 379 top tokens, 2.3e-5 |
-| Muse Glimmer, long text | the last 128 | 128 top tokens, 5.9e-4 | 128 top tokens, 5.7e-4 | 128 top tokens, 5.5e-4 |
+| Muse Glimmer, long text | the last 128 | 128 top tokens, 5.7e-4 | 128 top tokens, 5.6e-4 | 128 top tokens, 5.9e-4 |
 
 The mean KL divergence is 3e-8 to 1.4e-7 in all of them. Behind its window, Muse Glimmer amplifies round-off: two runs of the official code that only round the rotary angles differently are 7.2e-4 apart. With 2 passes, the official code of Dory2.0 also picks every one of the 120 tokens that the devices answered.
 
@@ -64,6 +66,33 @@ CRIA_MODEL=Dory2.0-4B-BF16 CRIA_MODEL_REF=out cargo test --release -p cria-cli -
 ```
 
 These runs found three mistakes that small models had not shown, and all are fixed: `cria run` stopped with a division by zero for a single request, CubeCL moved all weights around before it recorded a step, and markers of Muse Glimmer's thinking were not recognized.
+
+## DFlash-2 drafters
+
+Muse Glimmer 1.5's companion DFlash-2 drafter heads (`-assistant`, `-NVFP4-assistant`, and `-INT4-assistant`) run on top of `BlockEngine::watch(layers)` and verify guesses losslessly against the target model (both greedy `T=0` and sampled `T>0`, single-slot and multi-slot, and over `cria serve` HTTP streaming).
+
+```bash
+cria serve Muse-Glimmer-1.5-30B-NVFP4 --drafter Muse-Glimmer-1.5-30B-NVFP4-assistant
+cria bench-drafts --bundle Muse-Glimmer-1.5-30B-NVFP4 --drafter Muse-Glimmer-1.5-30B-NVFP4-assistant --backend cuda
+```
+
+By default, DFlash-2 proposes up to `min(block_size - 1, 7)` tokens per step (`--drafts` overrides it, e.g. `--drafts 15` or `--drafts 3`).
+
+Real-weight `cria bench-drafts` results on `Muse-Glimmer-1.5-30B-NVFP4` (5 prompts, 635 generated tokens, **0 mismatches** vs. undrafted target):
+
+| Device & Backend | Drafter | `--drafts` | Temp | Raw tok/s | Drafted tok/s | Speedup | Peak prompt |
+|---|---|---|---|---|---|---|---|
+| RTX 4090 (CUDA) | `NVFP4-assistant` | 7 (default) | 0.0 | 39.2 | **85.2** | **2.18×** | `math`: **114.6 tok/s** (2.87×, 4.10 tok/step) |
+| RTX 4090 (CUDA) | `INT4-assistant` | 7 (default) | 0.0 | 37.3 | **82.6** | **2.21×** | `edit`: **107.5 tok/s** (2.86×, 4.54 tok/step) |
+| RTX 4090 (CUDA) | `NVFP4-assistant` | 15 | 0.0 | 35.9 | 52.1 | 1.45× | `edit`: 86.3 tok/s (2.22×, 6.05 tok/step) |
+| Radeon 8060S (RADV) | `NVFP4-assistant` | 7 (default) | 0.0 | 11.4 | **21.2** | **1.86×** | `edit`: **27.9 tok/s** (2.48×, 4.38 tok/step) |
+| Radeon 8060S (RADV) | `INT4-assistant` | 7 (default) | 0.0 | 11.4 | **21.2** | **1.86×** | `edit`: **28.6 tok/s** (2.55×, 4.54 tok/step) |
+| Radeon 8060S (RADV) | `NVFP4-assistant` | 7 (default) | 0.7 | 10.9 | **20.0** | **1.84×** | `edit`: **25.0 tok/s** (2.32×, 4.38 tok/step) |
+| Arc Pro B70 (ANV) | `NVFP4-assistant` | 3 | 0.0 | 28.7 | **29.7** | 1.03× | `edit`: **33.9 tok/s** (1.20×, 2.76 tok/step) |
+| Arc Pro B70 (ANV) | `INT4-assistant` | 3 | 0.0 | 28.7 | **29.9** | 1.04× | `math`: **33.9 tok/s** (1.18×, 2.70 tok/step) |
+| Arc Pro B70 (ANV) | `NVFP4-assistant` | 3 | 0.7 | 27.9 | **28.7** | 1.03× | `edit`: **32.6 tok/s** (1.18×, 2.76 tok/step) |
+
+Tiny-model parity against pinned `z-lab/dflash` (`1a3834c3`) runs in CI via `tools/tiny_dflash2.py` and `crates/cria-runtime/tests/dflash2.rs` across BF16, NVFP4, INT4, and an aligned acceptance-length fixture (`mean_acc = 2.83`, exact match).
 
 ## What the comparison covers
 
@@ -90,7 +119,7 @@ Two things are open in the official code, so the comparison settles them:
 
 - Text only. Vision and audio weights are left out while loading.
 - All weights have to fit into the memory of one device, except for token embeddings and the tables of lookups. Only Qwen4 can keep experts in host memory. So Hy4.1, DeepSeek V4.1, GLM-5.4 and both NemoChonk models are too large for a GPU with 24 GB.
-- Drafters that are published beside a model are left out: those of Muse Glimmer, Hy4.1 and DeepSeek V4.1, and the draft layer of GLM-5.4. Guesses from the prompt work for every model.
+- Drafters for Hy4.1 and DeepSeek V4.1, and the draft layer of GLM-5.4, are not wired up yet. Muse Glimmer 1.5's DFlash-2 drafters (`BF16`, `NVFP4`, `INT4`) and guesses from the prompt work.
 - The families that are only pretested may still show problems with real weights that a small model cannot, such as sizes beyond a buffer limit or experts with nearly equal scores.
 
 | Model | Weights for text, as published |

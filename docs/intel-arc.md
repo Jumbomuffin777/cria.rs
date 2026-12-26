@@ -50,12 +50,13 @@ One request, 128 tokens after a prompt of 2,000, without guesses (`--drafter off
 | Memory bandwidth | 608 GB/s | 608 GB/s | 456 GB/s | 256 GB/s | 1008 GB/s |
 | Dory2.0, 2 passes: answer | 39.5 tok/s | 35.6 tok/s | 23.5 tok/s | 14.2 tok/s | 68.3 tok/s |
 | Dory2.0, 2 passes: prompt | 272 tok/s | 186 tok/s | 170 tok/s | 126 tok/s | 762 tok/s |
-| Muse Glimmer: answer | 22.5 tok/s | 15.5 tok/s | 10.0 tok/s | 8.4 tok/s | 22.2 tok/s |
-| Muse Glimmer: prompt | 71 tok/s | 41 tok/s | 40 tok/s | 59 tok/s | 234 tok/s |
+| Muse Glimmer: answer | 23.6 tok/s (29.0 short) | 15.5 tok/s | 10.0 tok/s | 9.4 tok/s (11.6 short) | 39.2–41.7 tok/s |
+| Muse Glimmer: with DFlash-2 | 29.9 tok/s (`--drafts 3`) | | | 21.2 tok/s (`--drafts 7`) | 85.2 tok/s (`--drafts 7`) |
+| Muse Glimmer: prompt | 66 tok/s | 41 tok/s | 40 tok/s | 65 tok/s | 234 tok/s |
 | Qwen4: answer | 65.6 tok/s | 45.8 tok/s | | 27.0 tok/s | 134.9 tok/s |
 | Qwen4: with guesses | 113.1 tok/s | 78.7 tok/s | | 52.6 tok/s | 260.0 tok/s |
 
-For each token of an answer, Dory2.0 reads 10.3 GB of BF16 weights and Muse Glimmer 14.9 GB of four-bit ones. So the B70 reaches 67% of its bandwidth with Dory2.0 and 55% with Muse Glimmer, where unpacking takes longer than reading. The RTX 4090 reaches 70% and only 33%, so its kernel for single rows of four-bit weights can still get faster.
+For each token of an answer, Dory2.0 reads 10.3 GB of BF16 weights and Muse Glimmer 14.9 GB of four-bit ones. With the coalesced 8-code/lane register-dequant four-bit kernel on 32-lane devices and the 16-code/lane shared-table kernel on Arc, Muse Glimmer reaches ~60% of bandwidth on an RTX 4090 (short context) and up to 71% on an Arc Pro B70; adding its DFlash-2 drafter pushes effective decode throughput to 85.2 tok/s on RTX 4090 (`2.18×`, up to 114.6 tok/s on `math`) and 21.2 tok/s on Radeon 8060S (`1.86×`, up to 28.6 tok/s on `edit`). On Arc without XMX matrix kernels yet, multi-row verification scales less steeply so `--drafts 3` yields the best net speedup (up to 33.9 tok/s).
 
 By default, `cria` also guesses tokens from text that repeats. With the prompt of this test, that makes Dory2.0 1.3 times as fast on the B70.
 

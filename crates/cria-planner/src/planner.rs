@@ -265,7 +265,7 @@ pub fn build_plan(
         let format = |name: &str| m.tensors.iter().find(|t| t.name == name).map(|t| t.format);
         for t in &m.tensors {
             let values = t.logical_shape.iter().product();
-            let bytes = t.data_len + t.scale_len;
+            let bytes = t.data_len + t.scale_len + t.offset_len;
             let bytes = crate::blocks::weight_bytes(&t.name, values, bytes, format);
             if mapped_only(&t.name) {
                 auxiliary_bytes += bytes;

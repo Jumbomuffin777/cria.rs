@@ -87,6 +87,8 @@ enum Codes {
         scales: Region,
         factor: Option<Region>,
     },
+    /// Unsigned 4-bit affine codes (`fractional_q4`, gs=256) with separate FP16 scales and offsets.
+    Affine { scales: Region, offsets: Region },
 }
 
 #[derive(Debug)]
@@ -101,6 +103,7 @@ struct Entry {
 #[derive(Default)]
 struct Scales {
     block: Option<Region>,
+    offset: Option<Region>,
     tensor: Option<Region>,
 }
 
@@ -184,10 +187,12 @@ impl Codes {
             Dtype::F32 | Dtype::F16 | Dtype::BF16 => match s {
                 Scales {
                     block: None,
+                    offset: None,
                     tensor: None,
                 } => Ok((Self::Plain, shape)),
                 Scales {
                     block: Some(scales),
+                    offset: None,
                     tensor: None,
                 } if scales.dtype == Dtype::F32
                     && shape.len() == 2
@@ -198,9 +203,12 @@ impl Codes {
                 }
                 _ => Err(unknown()),
             },
-            Dtype::I32 if s.block.is_none() && s.tensor.is_none() => Ok((Self::Plain, shape)),
+            Dtype::I32 if s.block.is_none() && s.offset.is_none() && s.tensor.is_none() => {
+                Ok((Self::Plain, shape))
+            }
             Dtype::F8_E4M3
                 if s.tensor.is_none()
+                    && s.offset.is_none()
                     && s.block
                         .as_ref()
                         .is_some_and(|b| matches!(b.dtype, Dtype::F8_E8M0 | Dtype::U8)) =>
@@ -220,6 +228,7 @@ impl Codes {
                 let factors = match s {
                     Scales {
                         block: Some(tiles),
+                        offset: None,
                         tensor: None,
                     } if tiles.is_float()
                         && shape.len() == 2
@@ -229,10 +238,12 @@ impl Codes {
                     }
                     Scales {
                         block: None,
+                        offset: None,
                         tensor: Some(factor),
                     } if factor.is_one_float() => factor,
                     Scales {
                         block: None,
+                        offset: None,
                         tensor: None,
                     } => return Err(OcpError::TensorNotFound(format!("scales of {name}"))),
                     _ => return Err(unknown()),
@@ -247,6 +258,18 @@ impl Codes {
                 let blocks = |size: usize| {
                     columns.is_multiple_of(size) && scales.shape == [rows, columns / size]
                 };
+                if let Some(offsets) = s.offset {
+                    if s.tensor.is_none()
+                        && r.dtype == Dtype::U8
+                        && scales.dtype == Dtype::F16
+                        && offsets.dtype == Dtype::F16
+                        && blocks(256)
+                        && offsets.shape == [rows, columns / 256]
+                    {
+                        return Ok((Self::Affine { scales, offsets }, vec![rows, columns]));
+                    }
+                    return Err(unknown());
+                }
                 let format = match (scales.dtype, &s.tensor) {
                     (Dtype::F8_E4M3, Some(factor)) if blocks(16) && factor.is_one_float() => {
                         QuantFormat::Nvfp4E2m1
@@ -427,6 +450,7 @@ impl SafetensorsSource {
                     let own = scales.entry(weight).or_default();
                     let slot = match part {
                         ScalePart::Block => &mut own.block,
+                        ScalePart::Offset => &mut own.offset,
                         _ => &mut own.tensor,
                     };
                     if slot.replace(r).is_some() {
@@ -468,6 +492,9 @@ impl SafetensorsSource {
         let (codes, shape) = Codes::of(&name, &region, scales)?;
         let (dtype, scale_bytes) = match (&codes, region.dtype) {
             (Codes::Blocks { scales, .. }, _) => (SourceDtype::F4E2m1, scales.len),
+            (Codes::Affine { scales, offsets }, _) => {
+                (SourceDtype::U4Affine, scales.len + offsets.len)
+            }
             (Codes::Shared { scales, .. }, _) => (SourceDtype::F8E4m3, scales.len),
             (Codes::Rounded(scales), Dtype::BF16) => (SourceDtype::Bf16, scales.len),
             (Codes::Rounded(_), other) => {
@@ -570,9 +597,10 @@ impl SafetensorsSource {
             };
             let format = format.ok_or_else(convert)?;
             let rule = matcher.resolve(&t.name).for_source(Some(format));
-            let scales = match &entry.codes {
-                Codes::Blocks { scales, .. } | Codes::Shared { scales, .. } => Some(scales),
-                _ => None,
+            let (scales, offsets) = match &entry.codes {
+                Codes::Blocks { scales, .. } | Codes::Shared { scales, .. } => (Some(scales), None),
+                Codes::Affine { scales, offsets } => (Some(scales), Some(offsets)),
+                _ => (None, None),
             };
             Ok(TensorEntry {
                 name: t.name.clone(),
@@ -584,6 +612,11 @@ impl SafetensorsSource {
                     .map(|s| s.shard as u32),
                 scale_offset: scales.map_or(0, |s| s.offset),
                 scale_len: scales.map_or(0, |s| s.len as u64),
+                offset_shard: offsets
+                    .filter(|o| o.shard != entry.region.shard)
+                    .map(|o| o.shard as u32),
+                offset_offset: offsets.map_or(0, |o| o.offset),
+                offset_len: offsets.map_or(0, |o| o.len as u64),
                 tensor_scale: self.stored_factor(&t.name)?,
                 logical_shape: t.shape.clone(),
                 padded_shape: t.shape.clone(),
@@ -675,6 +708,7 @@ impl TensorSource for SafetensorsSource {
         let entry = self.index.get(name)?;
         match (&entry.codes, entry.region.dtype) {
             (Codes::Blocks { format, .. }, _) => Some(*format),
+            (Codes::Affine { .. }, _) => Some(QuantFormat::FractionalQ4),
             (Codes::Rounded(_) | Codes::Shared { .. }, _) => Some(QuantFormat::Mxfp8E4m3),
             (Codes::Tiles(factors), Dtype::F8_E4M3) if factors.is_one_float() => {
                 Some(QuantFormat::Fp8E4m3)
@@ -710,6 +744,26 @@ impl TensorSource for SafetensorsSource {
             let codes = entry.region.read(&self.paths, start / 2, len / 2)?;
             let scales = scales.read(&self.paths, start / block, len / block)?;
             return Ok((codes, scales));
+        }
+        if let Codes::Affine { scales, offsets } = &entry.codes {
+            const BLOCK: usize = 256;
+            if !start.is_multiple_of(BLOCK) || !len.is_multiple_of(BLOCK) {
+                return Err(OcpError::InvalidShape(format!("partial blocks of {name}")));
+            }
+            let codes = entry.region.read(&self.paths, start / 2, len / 2)?;
+            let s_raw = scales.read(&self.paths, start / BLOCK, len / BLOCK)?;
+            let o_raw = offsets.read(&self.paths, start / BLOCK, len / BLOCK)?;
+            let mut paired = Vec::with_capacity(s_raw.len() + o_raw.len());
+            for (s, o) in s_raw
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .zip(o_raw.as_chunks::<2>().0)
+            {
+                paired.extend_from_slice(s);
+                paired.extend_from_slice(o);
+            }
+            return Ok((codes, paired));
         }
         if let Codes::Shared { scales, rows } = &entry.codes {
             let r = &entry.region;
@@ -799,6 +853,25 @@ impl TensorSource for SafetensorsSource {
                         _ => ue8m0_to_f32(scale),
                     };
                     e2m1_to_f32(codes[i / 2 - first] >> (4 * (i % 2))) * scale
+                };
+                Ok((start..start + len).map(value).collect())
+            }
+            Codes::Affine { scales, offsets } => {
+                if len == 0 {
+                    return Ok(Vec::new());
+                }
+                const BLOCK: usize = 256;
+                let (first, last) = (start / 2, (start + len - 1) / 2);
+                let codes = r.read(&self.paths, first, last - first + 1)?;
+                let (low, high) = (start / BLOCK, (start + len - 1) / BLOCK);
+                let s_raw = scales.read(&self.paths, low, high - low + 1)?;
+                let o_raw = offsets.read(&self.paths, low, high - low + 1)?;
+                let value = |i: usize| {
+                    let b = i / BLOCK - low;
+                    let s = f16::from_le_bytes([s_raw[b * 2], s_raw[b * 2 + 1]]).to_f32();
+                    let o = f16::from_le_bytes([o_raw[b * 2], o_raw[b * 2 + 1]]).to_f32();
+                    let q = (codes[i / 2 - first] >> (4 * (i % 2))) & 0x0F;
+                    (q as f32 + o) * s
                 };
                 Ok((start..start + len).map(value).collect())
             }

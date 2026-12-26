@@ -133,6 +133,23 @@ fn dry_run(source: &SafetensorsSource, model: &ModelRecipe) {
 }
 
 #[test]
+fn muse_glimmer_15_30b_int4() {
+    let Published { tensors, model } = published("muse-glimmer-1.5-30b-int4");
+    let count = tensors.len();
+    let source = SafetensorsSource::from_headers(tensors.clone(), &model).unwrap();
+    assert_eq!(validate_text_tensors(&source, &model).unwrap(), 627);
+    // All 418 language matrices are fractional_q4 (gs=256), and the 209 norms BF16.
+    assert_eq!(kept(&source, QuantFormat::FractionalQ4), 418);
+    assert_eq!(kept(&source, QuantFormat::Bf16), 209);
+    let skipped = source.skipped();
+    assert_eq!(skipped["vision encoder"], count - 627 - 2 * 418);
+    dry_run(&source, &model);
+
+    let name = "model.language_model.layers.7.self_attn.gate_proj.weight_packed";
+    notices_changes(&tensors, &model, name);
+}
+
+#[test]
 fn muse_glimmer_15_30b_nvfp4() {
     let Published { tensors, model } = published("muse-glimmer-1.5-30b-nvfp4");
     let count = tensors.len();

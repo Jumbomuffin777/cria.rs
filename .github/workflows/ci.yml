@@ -30,11 +30,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       # The test is built while the official code runs.
       - run: |
-          cargo test -p cria-runtime --test blocks --test chats --locked --no-run &
+          cargo test -p cria-runtime --test blocks --test dflash2 --test chats --locked --no-run &
           build=$!
           python3 -m venv "$RUNNER_TEMP/reference"
           "$RUNNER_TEMP/reference/bin/pip" install -q -r tools/requirements-reference.txt
           "$RUNNER_TEMP/reference/bin/python" tools/tiny_reference.py "$RUNNER_TEMP/tiny"
+          "$RUNNER_TEMP/reference/bin/pip" install -q --no-deps -r tools/requirements-dflash.txt
+          "$RUNNER_TEMP/reference/bin/python" tools/tiny_reference.py "$RUNNER_TEMP/tiny" dflash2
           python3 -m venv "$RUNNER_TEMP/chat"
           "$RUNNER_TEMP/chat/bin/pip" install -q -r tools/requirements-chat.txt
           "$RUNNER_TEMP/chat/bin/python" tools/chat_reference.py "$RUNNER_TEMP/chats"
@@ -50,7 +52,7 @@ jobs:
           name: tiny-reference
           path: ${{ runner.temp }}/tiny
           retention-days: 14
-      - run: cargo test -p cria-runtime --test blocks --test chats --locked -- --include-ignored --nocapture
+      - run: cargo test -p cria-runtime --test blocks --test dflash2 --test chats --locked -- --include-ignored --nocapture
         env:
           CRIA_TINY: ${{ runner.temp }}/tiny
           CRIA_CHATS: ${{ runner.temp }}/chats

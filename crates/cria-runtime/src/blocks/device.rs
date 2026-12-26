@@ -377,6 +377,7 @@ pub struct BlockEngine {
     /// Dropped before the buffers that the recordings refer to.
     recorder: Recorder<Shape>,
     client: Client,
+    stream_id: StreamId,
     model: ModelRecipe,
     config: BatchConfig,
     bundle: Arc<OcpBundle>,
@@ -505,10 +506,17 @@ impl BlockEngine {
         let stream = StreamId::allocate();
         unsafe { client.set_stream(stream) };
         let c = client.clone();
-        fixed(&[client], stream, move || Self::load(bundle, c, config))
+        fixed(&[client], stream, move || {
+            Self::load(bundle, c, stream, config)
+        })
     }
 
-    fn load(bundle: Arc<OcpBundle>, c: Client, config: BatchConfig) -> Result<Self, RuntimeError> {
+    fn load(
+        bundle: Arc<OcpBundle>,
+        c: Client,
+        stream_id: StreamId,
+        config: BatchConfig,
+    ) -> Result<Self, RuntimeError> {
         let model = bundle.manifest.model_recipe.clone();
         let d = decoder(&model)?;
         let h = model.dimensions.hidden_size;
@@ -1406,6 +1414,7 @@ impl BlockEngine {
             model,
             config,
             client: c,
+            stream_id,
             bundle: bundle.clone(),
         };
         bundle.release_pages();
@@ -1542,7 +1551,11 @@ impl BlockEngine {
         self.active = n;
         let shape = Shape {
             rows: n.next_power_of_two(),
-            outputs: if count > 0 { self.step.max_outputs } else { 0 },
+            outputs: if count > 0 {
+                count.next_power_of_two()
+            } else {
+                0
+            },
             reach: self.reach(longest),
             draft: false,
         };
@@ -2251,7 +2264,15 @@ impl Executor for BlockEngine {
         self.recorder = Recorder::new(self.config.capture);
         let width = self.stream.count * self.stream.hidden;
         let n = ends.len() * self.step.max_rows * width;
-        self.watched = (n > 0).then(|| (ends, self.client.empty(n * 4)));
+        self.watched = (n > 0).then(|| {
+            let c = self.client.clone();
+            let buf = fixed(
+                std::slice::from_ref(&self.client),
+                self.stream_id,
+                move || c.empty(n * 4),
+            );
+            (ends, buf)
+        });
         Ok(())
     }
 
@@ -2264,6 +2285,36 @@ impl Executor for BlockEngine {
         let layers = all.chunks(self.step.max_rows * h).take(ends.len());
         let rows = layers.flat_map(|layer| layer.chunks(h).take(self.active));
         Ok(rows.map(<[f32]>::to_vec).collect())
+    }
+
+    fn raw_embedding(&self, token: u32) -> Result<Vec<f32>, RuntimeError> {
+        Ok(self
+            .bundle
+            .row("model.embed_tokens.weight", token as usize)?)
+    }
+
+    fn watched_device(&self) -> Option<(&Handle, usize, usize, usize)> {
+        let (ends, room) = self.watched.as_ref()?;
+        Some((
+            room,
+            ends.len(),
+            self.step.max_rows,
+            self.stream.count * self.stream.hidden,
+        ))
+    }
+
+    fn device_stream(&self) -> Option<(Client, StreamId)> {
+        Some((self.client.clone(), self.stream_id))
+    }
+
+    fn project_lm_head_device(
+        &self,
+        x: &Handle,
+        out: &Handle,
+        rows: &cria_kernels::batch::gemm::RowCount,
+    ) -> Result<bool, RuntimeError> {
+        self.head.run(&self.client, x, out, rows);
+        Ok(true)
     }
 
     fn times(&self) -> StepTimes {

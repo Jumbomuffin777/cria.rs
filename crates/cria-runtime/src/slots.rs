@@ -473,6 +473,10 @@ impl SlotManager {
         &*self.executor
     }
 
+    pub fn executor_mut(&mut self) -> &mut dyn Executor {
+        &mut *self.executor
+    }
+
     /// See [`Executor::keep_experts_in_place`].
     pub fn keep_experts_in_place(&mut self, fixed: bool) {
         self.executor.keep_experts_in_place(fixed);

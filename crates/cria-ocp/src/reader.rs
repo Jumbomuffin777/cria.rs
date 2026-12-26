@@ -2,7 +2,7 @@
 
 use crate::{
     ExpertSliceEntry, Manifest, OcpError, OcpShardHeader, PAGE_ALIGN, SafetensorsSource,
-    SourceInfo, TensorEntry, TensorSource, dequantize_tensor, validate_text_tensors,
+    SourceInfo, TensorEntry, TensorSource, dequantize_tensor_planes, validate_text_tensors,
 };
 use cria_recipes::{Engine, QuantRecipe, SCHEMA_VERSION, arch};
 use memmap2::Mmap;
@@ -11,11 +11,12 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
-/// Zero-copy borrowed view of a tensor's Data and Scale planes inside an `mmap`'d `.ocp` shard.
+/// Zero-copy borrowed view of a tensor's Data, Scale, and optional Offset planes inside an `mmap`'d shard.
 pub struct TensorView<'a> {
     pub entry: &'a TensorEntry,
     pub data: &'a [u8],
     pub scales: &'a [u8],
+    pub offsets: &'a [u8],
 }
 
 /// Memory-mapped `.cria` OCP Microscaling bundle.
@@ -135,6 +136,16 @@ impl OcpBundle {
                 entry.scale_len,
             )
             .ok_or_else(invalid)?,
+            offsets: if entry.offset_len == 0 {
+                &[]
+            } else {
+                plane(
+                    entry.offset_shard.unwrap_or(entry.shard),
+                    entry.offset_offset,
+                    entry.offset_len,
+                )
+                .ok_or_else(invalid)?
+            },
         })
     }
 
@@ -178,9 +189,10 @@ impl OcpBundle {
 
     pub fn dequantize(&self, name: &str) -> Result<Vec<f32>, OcpError> {
         let view = self.tensor_view(name)?;
-        dequantize_tensor(
+        dequantize_tensor_planes(
             view.data,
             view.scales,
+            view.offsets,
             view.entry.tensor_scale,
             &view.entry.logical_shape,
             &view.entry.padded_shape,
@@ -202,9 +214,14 @@ impl OcpBundle {
             row * width..(row + 1) * width
         };
         let padded = view.entry.padded_shape.last().copied().unwrap_or(cols);
-        dequantize_tensor(
+        dequantize_tensor_planes(
             &view.data[part(view.data)],
             &view.scales[part(view.scales)],
+            if view.offsets.is_empty() {
+                &[]
+            } else {
+                &view.offsets[part(view.offsets)]
+            },
             view.entry.tensor_scale,
             &[1, cols],
             &[1, padded],

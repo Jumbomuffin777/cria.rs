@@ -84,6 +84,20 @@ impl Draft {
     pub fn worthy(&self) -> &[u32] {
         &self.tokens[..self.rows]
     }
+
+    /// Build a draft block produced in a single parallel pass (e.g., DFlash-2), where every
+    /// proposed token is checked together in one batched target step.
+    pub fn from_block(tokens: Vec<u32>, chances: Vec<f32>) -> Self {
+        debug_assert_eq!(tokens.len(), chances.len());
+        let rows = tokens.len();
+        let combined = chances.iter().copied().fold(1.0f32, |a, p| a * p);
+        Self {
+            tokens,
+            chances,
+            rows,
+            combined,
+        }
+    }
 }
 
 /// Source of guesses. It may be wrong, but never changes what is generated.

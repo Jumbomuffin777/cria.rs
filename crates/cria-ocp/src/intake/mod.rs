@@ -23,6 +23,8 @@ pub enum SourceDtype {
     I32,
     /// Two E2M1 codes per byte, with scales per block.
     F4E2m1,
+    /// Two unsigned 4-bit affine codes per byte, with FP16 scale and offset per 256-value block.
+    U4Affine,
     GgufQ4_0,
     GgufQ8_0,
     GgufQ4K,

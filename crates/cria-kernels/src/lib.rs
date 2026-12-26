@@ -118,7 +118,8 @@ pub fn quant_scheme_for(format: QuantFormat) -> Option<QuantScheme> {
                 .with_mode(QuantMode::Symmetric)
                 .per_tensor(ScaleDtype::F32),
         ),
-        QuantFormat::Mxfp6E3m2
+        QuantFormat::FractionalQ4
+        | QuantFormat::Mxfp6E3m2
         | QuantFormat::Mxfp6E2m3
         | QuantFormat::Bf16
         | QuantFormat::Fp16
@@ -203,6 +204,7 @@ mod tests {
         assert_eq!(fp8.value, QuantValue::E4M3);
         assert_eq!(fp8.tensor_scale(), Some(ScaleDtype::F32));
 
+        assert!(quant_scheme_for(QuantFormat::FractionalQ4).is_none());
         assert!(quant_scheme_for(QuantFormat::Mxfp6E3m2).is_none());
         assert!(quant_scheme_for(QuantFormat::Bf16).is_none());
     }

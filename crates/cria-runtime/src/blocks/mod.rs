@@ -6,7 +6,7 @@
 
 mod device;
 mod host;
-mod linear;
+pub(crate) mod linear;
 mod lookup;
 mod numpy;
 

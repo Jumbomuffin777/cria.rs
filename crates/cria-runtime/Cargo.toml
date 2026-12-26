@@ -22,12 +22,14 @@ cubecl = { workspace = true, features = ["std", "stdlib"] }
 cubecl-environment = { workspace = true }
 fancy-regex = { workspace = true }
 half = { workspace = true }
+memmap2 = { workspace = true }
 minijinja = { workspace = true }
 minijinja-contrib = { workspace = true }
 parking_lot = { workspace = true }
 pollster = { workspace = true }
 rayon = { workspace = true }
 rusqlite = { workspace = true }
+safetensors = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sysinfo = { workspace = true }
@@ -36,5 +38,4 @@ tokenizers = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
-safetensors = { workspace = true }
 tempfile = { workspace = true }

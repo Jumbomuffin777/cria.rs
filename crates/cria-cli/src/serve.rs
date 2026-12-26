@@ -51,15 +51,15 @@ pub struct ServeArgs {
     /// Memory for states of cached prompts, which conversations resume from.
     #[arg(long, default_value_t = 512)]
     checkpoint_mib: usize,
-    /// Who guesses the next tokens: `auto`, `mtp`, `ngram` or `off`. Guesses never change an answer.
+    /// Who guesses the next tokens: `auto`, `mtp`, `ngram`, `off`, or a drafter checkpoint path (e.g. DFlash-2). Guesses never change an answer.
     #[arg(long, default_value = "auto")]
     drafter: String,
-    /// Bundle of a small model with the same vocabulary that guesses instead.
+    /// Bundle or DFlash-2 checkpoint directory of a drafter model with the same vocabulary.
     #[arg(long)]
     draft: Option<PathBuf>,
-    /// Most guesses per slot and step.
-    #[arg(long, default_value_t = crate::DRAFTS)]
-    drafts: usize,
+    /// Most guesses per slot and step (defaults to min(block_size - 1, 7) for DFlash-2, or 5 otherwise).
+    #[arg(long)]
+    drafts: Option<usize>,
     /// Largest share of a decode step that other requests' prompts may add.
     #[arg(long, default_value_t = SlotConfig::default().max_slowdown)]
     max_slowdown: f64,
@@ -83,14 +83,16 @@ pub fn run(args: ServeArgs) -> Result<()> {
         );
     }
     let others = args.slots.saturating_sub(1);
+    let drafter = crate::parse_drafter(&args.drafter, args.draft)?;
+    let drafts = crate::resolve_drafts(args.drafts, &drafter)?;
     let options = ServingOptions {
         kv_tokens: args
             .kv_tokens
             .unwrap_or(args.context + others * USUAL_TOKENS.min(args.context)),
         kv_format: crate::parse_kv_format(&args.kv_format)?,
         snapshot_bytes: args.checkpoint_mib << 20,
-        drafts: args.drafts,
-        drafter: crate::parse_drafter(&args.drafter, args.draft)?,
+        drafts,
+        drafter,
         config: SlotConfig {
             max_slowdown: args.max_slowdown,
             ..SlotConfig::default()
