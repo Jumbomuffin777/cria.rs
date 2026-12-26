@@ -10,9 +10,13 @@ use common::{
     limits, logits, map, reference, segment, tokens, values,
 };
 use cria_kernels::batch::attention::PageFormat;
+use cria_ocp::OcpBundle;
 use cria_planner::{BatchShape, KvFormat, batch_memory};
 use cria_recipes::ModelRecipe;
-use cria_runtime::{BatchConfig, BlockEngine, Executor, HostBlocks, Output, Outputs, top1_argmax};
+use cria_runtime::{
+    BatchConfig, BlockEngine, DeviceDFlash2, Executor, HostBlocks, HostDFlash2, Output, Outputs,
+    Request, Sampling, SlotConfig, SlotManager, top1_argmax,
+};
 use cubecl::prelude::Client;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -46,6 +50,16 @@ macro_rules! tests {
             #[test]
             fn draft_layers_match_the_host() {
                 crate::draft_layers_match_the_host(ON, crate::$device());
+            }
+
+            #[test]
+            fn muse_glimmer_int4_matches_the_host() {
+                crate::muse_glimmer_int4_matches_the_host(ON, crate::$device());
+            }
+
+            #[test]
+            fn dflash2_device_matches_the_host() {
+                crate::dflash2_device_matches_the_host(ON, crate::$device());
             }
 
             mod official_code_agrees {
@@ -334,5 +348,335 @@ fn official_code_agrees(name: &str, device: &str, client: Client) {
         for (i, (own, expected)) in guesses.iter().zip(&official.drafts).enumerate() {
             compare(format!("{name} with draft {}", i + 1), own, expected);
         }
+    }
+}
+
+/// Affine 4-bit (`fractional_q4`, gs=256) Muse Glimmer matches the host both directly from
+/// safetensors (separate scale/offset planes) and from a packed `.cria` bundle (interleaved).
+fn muse_glimmer_int4_matches_the_host(device: &str, client: Client) {
+    let temp = tempfile::tempdir().unwrap();
+    let published = temp.path().join("muse_glimmer_int4");
+    std::fs::create_dir_all(&published).unwrap();
+    common::muse_glimmer::write_int4(&published);
+    let tokens = tokens(33, 96);
+    for quant in [None, Some("native")] {
+        let name = format!(
+            "muse_glimmer_int4 ({}) on {device}",
+            quant.unwrap_or("published")
+        );
+        let bundle = Arc::new(common::load(&published, temp.path(), quant));
+        let mut host = HostBlocks::new(bundle.clone(), limits(2, 64)).unwrap();
+        let exact = logits(&mut host, 0, &tokens, 16);
+        let cfg = config(&bundle.manifest.model_recipe, 2, 64, true);
+        let mut engine = BlockEngine::new(bundle.clone(), client.clone(), cfg).unwrap();
+        let planned = planned(engine.model(), 2, 64);
+        assert_eq!(engine.device_bytes() as u64, planned, "{name}");
+        let single = logits(&mut engine, 0, &tokens, 1);
+        let worst = distance(&single, &exact);
+        println!("{name}: largest relative difference to the host {worst:.1e}");
+        assert!(worst < 2e-5, "{name}: {worst}");
+        for chunk in [1, 3, 16] {
+            let again = logits(&mut engine, 0, &tokens, chunk);
+            assert_same(&again, &single, &format!("{name}, chunks of {chunk}"));
+        }
+    }
+}
+
+/// DFlash-2 BF16, NVFP4, and INT4 (`fractional_q4`) drafters on GPU match `HostDFlash2` to
+/// float precision and produce bit-identical greedy & sampled answers to undrafted `BlockEngine`.
+fn dflash2_device_matches_the_host(device: &str, client: Client) {
+    let temp = tempfile::tempdir().unwrap();
+    let target_dir = temp.path().join("target_int4");
+    std::fs::create_dir_all(&target_dir).unwrap();
+    common::muse_glimmer::write_int4(&target_dir);
+    let bundle = Arc::new(OcpBundle::open(&target_dir).unwrap());
+
+    let prompt_a: Vec<u32> = (0..18).map(|i| ((i * 7 + 5) % 94) as u32).collect();
+    let prompt_b: Vec<u32> = [&prompt_a[..16], &[11, 22]].concat();
+
+    // Baseline undrafted greedy & sampled answers on GPU.
+    let run_plain = |prompts: &[Vec<u32>], sampling: Sampling| -> Vec<Vec<u32>> {
+        let mut cfg = config(&bundle.manifest.model_recipe, 2, 64, true);
+        cfg.drafts = 0;
+        let engine = BlockEngine::new(bundle.clone(), client.clone(), cfg).unwrap();
+        let mut slots = SlotManager::new(Box::new(engine), SlotConfig::default());
+        for p in prompts {
+            slots
+                .submit(Request {
+                    prompt: p.clone(),
+                    max_new_tokens: 14,
+                    sampling,
+                    ..Request::default()
+                })
+                .unwrap();
+        }
+        slots
+            .run_to_completion()
+            .unwrap()
+            .into_iter()
+            .map(|o| o.generated_tokens)
+            .collect()
+    };
+
+    let greedy = Sampling::default();
+    let sampled = Sampling {
+        temperature: 0.8,
+        top_k: 20,
+        top_p: 0.95,
+        seed: 777,
+    };
+    let plain_greedy = run_plain(&[prompt_a.clone(), prompt_b.clone()], greedy);
+    let plain_sampled = run_plain(std::slice::from_ref(&prompt_a), sampled);
+
+    // Helper to write a tiny DFlash-2 drafter checkpoint in BF16, NVFP4, or INT4.
+    let write_drafter = |dir: &std::path::Path, fmt: &str, aligned: Option<&[u32]>| {
+        use common::checkpoint::Checkpoint;
+        use half::bf16;
+        use serde_json::json;
+
+        let (hidden, inter, vocab, head_dim) = (256usize, 256usize, 96usize, 64usize);
+        let (conv_k, conv_g, rank, block_size) = (2usize, 16usize, 32usize, 8usize);
+        let top_k = if aligned.is_some() { vocab } else { 8 };
+        let cfg = json!({
+            "architectures": ["DFlash2DraftModel"],
+            "model_type": "qwen3",
+            "hidden_size": hidden,
+            "intermediate_size": inter,
+            "num_hidden_layers": 2,
+            "num_attention_heads": 4,
+            "num_key_value_heads": 2,
+            "head_dim": head_dim,
+            "rms_norm_eps": 1e-5,
+            "rope_parameters": { "rope_theta": 500000.0, "rope_type": "default" },
+            "vocab_size": vocab,
+            "is_causal": false,
+            "sliding_window": 10,
+            "layer_types": ["sliding_attention", "sliding_attention"],
+            "dflash_config": {
+                "block_size": block_size,
+                "mask_token_id": 95,
+                "target_layer_ids": [0, 1],
+                "conv_kernel_size": conv_k,
+                "conv_group_size": conv_g,
+                "selector_rank": rank,
+                "selector_top_k": top_k
+            }
+        });
+        let mut c = Checkpoint::new(match fmt {
+            "bf16" => 61,
+            "nvfp4" => 62,
+            _ => 63,
+        });
+        let mat = |c: &mut Checkpoint, name: &str, shape: [usize; 2]| match fmt {
+            "bf16" => c.bf16(format!("{name}.weight"), &shape, 0.0, 0.08),
+            "nvfp4" => c.nvfp4(name, shape, 0.015, &[]),
+            _ => c.fractional_q4(name, shape, 0.012),
+        };
+        mat(&mut c, "fc", [hidden, 2 * hidden]);
+        c.bf16("hidden_norm.weight", &[hidden], 1.0, 0.1);
+        c.bf16("norm.weight", &[hidden], 1.0, 0.1);
+        let groups = hidden / conv_g;
+        for l in 0..2 {
+            let p = format!("layers.{l}");
+            c.bf16(format!("{p}.input_layernorm.weight"), &[hidden], 1.0, 0.1);
+            c.bf16(
+                format!("{p}.post_attention_layernorm.weight"),
+                &[hidden],
+                1.0,
+                0.1,
+            );
+            c.bf16(
+                format!("{p}.attention_conv.base_kernel"),
+                &[2, conv_k, hidden],
+                0.5,
+                0.1,
+            );
+            c.bf16(
+                format!("{p}.attention_conv.kernel_projection.weight"),
+                &[2 * conv_k * groups, hidden],
+                0.0,
+                0.05,
+            );
+            c.bf16(
+                format!("{p}.mlp_conv.base_kernel"),
+                &[2, conv_k, hidden],
+                0.5,
+                0.1,
+            );
+            c.bf16(
+                format!("{p}.mlp_conv.kernel_projection.weight"),
+                &[2 * conv_k * groups, hidden],
+                0.0,
+                0.05,
+            );
+            mat(&mut c, &format!("{p}.self_attn.q_proj"), [256, hidden]);
+            mat(&mut c, &format!("{p}.self_attn.k_proj"), [128, hidden]);
+            mat(&mut c, &format!("{p}.self_attn.v_proj"), [128, hidden]);
+            mat(&mut c, &format!("{p}.self_attn.o_proj"), [hidden, 256]);
+            c.bf16(
+                format!("{p}.self_attn.q_norm.weight"),
+                &[head_dim],
+                1.0,
+                0.1,
+            );
+            c.bf16(
+                format!("{p}.self_attn.k_norm.weight"),
+                &[head_dim],
+                1.0,
+                0.1,
+            );
+            mat(&mut c, &format!("{p}.mlp.gate_proj"), [inter, hidden]);
+            mat(&mut c, &format!("{p}.mlp.up_proj"), [inter, hidden]);
+            mat(&mut c, &format!("{p}.mlp.down_proj"), [hidden, inter]);
+        }
+        if let Some(traj) = aligned {
+            let mut hp = vec![0.0f32; rank * hidden];
+            let mut pred = vec![0.0f32; vocab * rank];
+            let mut succ = vec![0.0f32; vocab * rank];
+            for (i, w) in traj.windows(2).enumerate() {
+                let dim = i % rank;
+                for h in 0..hidden {
+                    hp[dim * hidden + h] = 0.25;
+                }
+                pred[w[0] as usize * rank + dim] = 2.0;
+                succ[w[1] as usize * rank + dim] = 8.0;
+            }
+            let to_bf16 = |v: &[f32]| -> Vec<u8> {
+                v.iter()
+                    .flat_map(|&x| bf16::from_f32(x).to_le_bytes())
+                    .collect()
+            };
+            c.add(
+                "candidate_selector.hidden_projection.weight",
+                safetensors::Dtype::BF16,
+                &[rank, hidden],
+                to_bf16(&hp),
+            );
+            c.add(
+                "candidate_selector.predecessor_codebook",
+                safetensors::Dtype::BF16,
+                &[vocab, rank],
+                to_bf16(&pred),
+            );
+            c.add(
+                "candidate_selector.successor_codebook",
+                safetensors::Dtype::BF16,
+                &[vocab, rank],
+                to_bf16(&succ),
+            );
+        } else {
+            c.bf16(
+                "candidate_selector.hidden_projection.weight",
+                &[rank, hidden],
+                0.0,
+                0.08,
+            );
+            c.bf16(
+                "candidate_selector.predecessor_codebook",
+                &[vocab, rank],
+                0.0,
+                0.2,
+            );
+            c.bf16(
+                "candidate_selector.successor_codebook",
+                &[vocab, rank],
+                0.0,
+                0.2,
+            );
+        }
+        std::fs::create_dir_all(dir).unwrap();
+        c.write(dir, &cfg);
+    };
+
+    // Synthetic context + noise vectors for direct GPU vs CPU forward_block precision check.
+    let ctx_len = 12usize;
+    let ctx_concat: Vec<f32> = (0..ctx_len * 2 * 256)
+        .map(|i| ((i as f32) * 0.037).sin() * 0.4)
+        .collect();
+    let noise_emb: Vec<f32> = (0..8 * 256)
+        .map(|i| ((i as f32) * 0.053).cos() * 0.3)
+        .collect();
+
+    for (label, fmt, aligned) in [
+        ("bf16", "bf16", None),
+        ("nvfp4", "nvfp4", None),
+        ("int4", "int4", None),
+        ("aligned", "bf16", Some(plain_greedy[0].as_slice())),
+    ] {
+        let dir = temp.path().join(format!("dflash2_{label}"));
+        write_drafter(&dir, fmt, aligned);
+
+        // 1. Direct DeviceDFlash2 vs HostDFlash2 forward_block numerical parity.
+        let mut host_d = HostDFlash2::open(&dir, 2, 64).unwrap();
+        let mut dev_d = DeviceDFlash2::open(&dir, client.clone(), 2, 64).unwrap();
+        let h_out = host_d.forward_block(0, ctx_len, &ctx_concat, &noise_emb);
+        let d_out = dev_d
+            .forward_block_host_io(0, ctx_len, &ctx_concat, &noise_emb)
+            .unwrap();
+        let h_rows: Vec<Vec<f32>> = h_out.chunks(256).map(<[f32]>::to_vec).collect();
+        let d_rows: Vec<Vec<f32>> = d_out.chunks(256).map(<[f32]>::to_vec).collect();
+        let diff = distance(&d_rows, &h_rows);
+        println!("dflash2 ({label}) on {device}: forward_block max rel diff {diff:.1e}");
+        assert!(diff < 2e-5, "dflash2 ({label}) on {device}: {diff}");
+
+        // 2. End-to-end SlotManager + BlockEngine + DeviceDFlash2 lossless greedy & sampled parity.
+        let mut cfg = config(&bundle.manifest.model_recipe, 2, 64, true);
+        cfg.drafts = 7;
+        cfg.outputs = 16;
+        let mut engine = BlockEngine::new(bundle.clone(), client.clone(), cfg).unwrap();
+        let dev_e2e = DeviceDFlash2::open(&dir, client.clone(), 2, 64).unwrap();
+        engine.watch(&dev_e2e.config().target_layer_ids).unwrap();
+        let mut slots = SlotManager::new(Box::new(engine), SlotConfig::default())
+            .with_drafter(Box::new(dev_e2e));
+
+        for p in [&prompt_a, &prompt_b] {
+            slots
+                .submit(Request {
+                    prompt: p.clone(),
+                    max_new_tokens: 14,
+                    sampling: greedy,
+                    ..Request::default()
+                })
+                .unwrap();
+        }
+        let out_g: Vec<Vec<u32>> = slots
+            .run_to_completion()
+            .unwrap()
+            .into_iter()
+            .map(|o| o.generated_tokens)
+            .collect();
+        assert_eq!(
+            out_g, plain_greedy,
+            "dflash2 ({label}) on {device}: greedy mismatch"
+        );
+        let m = slots.metrics();
+        assert!(m.drafted_tokens > 0);
+        if aligned.is_some() {
+            assert!(
+                m.accepted_tokens >= 6,
+                "dflash2 ({label}) on {device}: expected multi-token acceptance, got {} of {}",
+                m.accepted_tokens,
+                m.drafted_tokens
+            );
+        }
+
+        slots
+            .submit(Request {
+                prompt: prompt_a.clone(),
+                max_new_tokens: 14,
+                sampling: sampled,
+                ..Request::default()
+            })
+            .unwrap();
+        let out_s: Vec<Vec<u32>> = slots
+            .run_to_completion()
+            .unwrap()
+            .into_iter()
+            .map(|o| o.generated_tokens)
+            .collect();
+        assert_eq!(
+            out_s, plain_sampled,
+            "dflash2 ({label}) on {device}: sampled mismatch"
+        );
     }
 }

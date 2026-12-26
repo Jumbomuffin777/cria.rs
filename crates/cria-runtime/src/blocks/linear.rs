@@ -5,7 +5,7 @@ use crate::expert_cache::upload_parts;
 use cria_kernels::batch::gemm::{Fuse, Geometry, Matrix, RowCount, gemm};
 use cria_kernels::blocks::experts::{Stack, StackFormat};
 use cria_kernels::blocks::latent::HeadMatrices;
-use cria_kernels::blocks::product::{Columns, Fp4Matrix, product_fp4};
+use cria_kernels::blocks::product::{Columns, Fp4Matrix, Int4Matrix, product_fp4, product_int4};
 use cria_ocp::{OcpBundle, TensorView};
 use cria_recipes::QuantFormat;
 use cubecl::prelude::*;
@@ -16,14 +16,16 @@ enum Weights {
     Wide(Matrix),
     /// NVFP4 and MXFP4
     Fp4(Fp4Matrix),
+    /// Affine unsigned 4-bit (`fractional_q4`, gs=256)
+    Int4(Int4Matrix),
 }
 
 /// Matrices that read the same input and write their outputs side by side. Those with the same format
 /// and factor are one product.
-pub(super) struct Linear {
+pub(crate) struct Linear {
     parts: Vec<(Weights, usize)>,
     /// Columns of all outputs together.
-    pub(super) m: usize,
+    pub(crate) m: usize,
 }
 
 /// A value of a BF16 or MXFP8 matrix as BF16, which holds all of them exactly.
@@ -67,11 +69,43 @@ fn upload(client: &Client, group: &[TensorView<'_>]) -> Result<Weights, RuntimeE
             k,
         })
     };
+    let int4 = || {
+        let interleaved = if group.iter().all(|v| v.offsets.is_empty()) {
+            upload_parts(client, &scales)
+        } else {
+            let total: usize = group.iter().map(|v| v.scales.len() + v.offsets.len()).sum();
+            let mut buf = Vec::with_capacity(total);
+            for v in group {
+                if v.offsets.is_empty() {
+                    buf.extend_from_slice(v.scales);
+                } else {
+                    for (s, o) in v
+                        .scales
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .zip(v.offsets.as_chunks::<2>().0)
+                    {
+                        buf.extend_from_slice(s);
+                        buf.extend_from_slice(o);
+                    }
+                }
+            }
+            upload_parts(client, &[&buf])
+        };
+        Weights::Int4(Int4Matrix {
+            data: data.clone(),
+            scales: interleaved,
+            m,
+            k,
+        })
+    };
     Ok(match first.format {
         QuantFormat::Bf16 => wide(None),
         QuantFormat::Mxfp8E4m3 => wide(Some(upload_parts(client, &scales))),
         QuantFormat::Mxfp4E2m1 => four_bit(None),
         QuantFormat::Nvfp4E2m1 => four_bit(Some(first.tensor_scale.unwrap_or(1.0))),
+        QuantFormat::FractionalQ4 => int4(),
         other => {
             return Err(RuntimeError::Model(format!(
                 "{} is {}, which no product can read",
@@ -207,21 +241,17 @@ pub(super) fn load_groups(
 }
 
 impl Linear {
-    pub(super) fn load(
+    /// Load one or more matrices with identical input width `k` from pre-opened tensor views.
+    pub(crate) fn from_views(
         client: &Client,
-        bundle: &OcpBundle,
-        names: &[String],
+        views: &[TensorView<'_>],
     ) -> Result<Self, RuntimeError> {
-        let views = names
-            .iter()
-            .map(|name| Ok(bundle.tensor_view(name)?))
-            .collect::<Result<Vec<_>, RuntimeError>>()?;
         let k = shape(&views[0])?.1;
-        for (view, name) in views.iter().zip(names) {
+        for view in views {
             if shape(view)?.1 != k {
                 return Err(RuntimeError::Model(format!(
-                    "{name} does not fit the input of {}",
-                    names[0]
+                    "{} does not fit the input of {}",
+                    view.entry.name, views[0].entry.name
                 )));
             }
         }
@@ -230,8 +260,17 @@ impl Linear {
         if views.iter().any(|v| format(v) != format(&views[0])) && views.iter().all(wide) {
             // No product reads both formats.
             let mut values = Vec::new();
-            for name in names {
-                values.extend(bundle.dequantize(name)?.iter().map(bf16_bits));
+            for view in views {
+                let dq = cria_ocp::dequantize_tensor_planes(
+                    view.data,
+                    view.scales,
+                    view.offsets,
+                    view.entry.tensor_scale,
+                    &view.entry.logical_shape,
+                    &view.entry.padded_shape,
+                    view.entry.format,
+                )?;
+                values.extend(dq.iter().map(bf16_bits));
             }
             let m = values.len() / k;
             let matrix = Matrix {
@@ -262,10 +301,22 @@ impl Linear {
         if parts.len() > 1 && parts.iter().any(|(w, _)| matches!(w, Weights::Wide(_))) {
             return Err(RuntimeError::Model(format!(
                 "{} and its neighbors need the same format",
-                names[0]
+                views[0].entry.name
             )));
         }
         Ok(Self { parts, m })
+    }
+
+    pub(super) fn load(
+        client: &Client,
+        bundle: &OcpBundle,
+        names: &[String],
+    ) -> Result<Self, RuntimeError> {
+        let views = names
+            .iter()
+            .map(|name| Ok(bundle.tensor_view(name)?))
+            .collect::<Result<Vec<_>, RuntimeError>>()?;
+        Self::from_views(client, &views)
     }
 
     /// Only the first `rows` rows of a matrix with more of them, sharing its memory. Four-bit matrices
@@ -293,7 +344,7 @@ impl Linear {
     }
 
     /// Write `[rows, m]` outputs.
-    pub(super) fn run(&self, client: &Client, x: &Handle, out: &Handle, rows: &RowCount) {
+    pub(crate) fn run(&self, client: &Client, x: &Handle, out: &Handle, rows: &RowCount) {
         for (weights, offset) in &self.parts {
             match weights {
                 Weights::Wide(w) => {
@@ -305,8 +356,16 @@ impl Linear {
                         stride: self.m,
                         offset: *offset,
                     };
-                    let g = fp4_geometry(w, rows.capacity);
+                    let g = four_bit_geometry(w.m, rows.capacity);
                     product_fp4(client, w, x, out, to, rows, g);
+                }
+                Weights::Int4(w) => {
+                    let to = Columns {
+                        stride: self.m,
+                        offset: *offset,
+                    };
+                    let g = four_bit_geometry(w.m, rows.capacity);
+                    product_int4(client, w, x, out, to, rows, g);
                 }
             }
         }
@@ -324,11 +383,18 @@ fn wide_geometry(w: &Matrix, rows: usize) -> Geometry {
 }
 
 /// Reading a huge matrix takes longer than using it, so more rows share each read.
-fn fp4_geometry(w: &Fp4Matrix, rows: usize) -> Geometry {
-    let huge = w.m > 1 << 16;
-    Geometry {
-        tile: rows.min(if huge { 16 } else { 8 }),
-        run: if huge { 4 } else { 2 },
-        split: false,
-    }
+/// Up to 16 batch rows (e.g. DFlash-2 block verification) share one read of the 4-bit weights.
+/// Few, wide rows are split across the whole cube so enough blocks run in parallel.
+fn four_bit_geometry(m: usize, rows: usize) -> Geometry {
+    let huge = m > 1 << 16;
+    let split = m <= 512;
+    let tile = rows.min(if split { 8 } else { 16 });
+    let run = if split {
+        2
+    } else if tile == 1 || (huge && tile <= 8) {
+        4
+    } else {
+        2
+    };
+    Geometry { tile, run, split }
 }

@@ -112,6 +112,10 @@ pub struct ShardEntry {
     pub tier_group: String,
 }
 
+fn is_zero(v: &u64) -> bool {
+    *v == 0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TensorEntry {
     pub name: String,
@@ -123,6 +127,14 @@ pub struct TensorEntry {
     pub scale_shard: Option<u32>,
     pub scale_offset: u64,
     pub scale_len: u64,
+    /// Separate per-block offset plane for unpacked checkpoints (e.g. `fractional_q4` `weight_offset`).
+    /// Packed `.cria` bundles interleave `(scale, offset)` pairs in `scales`, leaving `offset_len == 0`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_shard: Option<u32>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub offset_offset: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub offset_len: u64,
     pub tensor_scale: Option<f32>,
     pub logical_shape: Vec<usize>,
     pub padded_shape: Vec<usize>,

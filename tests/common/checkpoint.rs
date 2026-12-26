@@ -2,7 +2,7 @@
 
 #![allow(dead_code)]
 
-use half::bf16;
+use half::{bf16, f16};
 use safetensors::tensor::{Dtype, TensorView, serialize_to_file};
 use serde_json::Value;
 use std::path::Path;
@@ -78,6 +78,45 @@ impl Checkpoint {
         );
         let factor = factor.to_le_bytes().to_vec();
         self.add(format!("{name}.weight_scale_2"), Dtype::F32, one, factor);
+    }
+
+    /// Affine unsigned 4-bit codes (`fractional_q4`, gs=256) with FP16 scales and offsets.
+    pub fn fractional_q4(&mut self, name: &str, [rows, columns]: [usize; 2], scale_spread: f32) {
+        assert!(columns.is_multiple_of(256));
+        let codes = (0..rows * columns / 2)
+            .map(|_| self.pick(256) as u8)
+            .collect();
+        self.add(
+            format!("{name}.weight_packed"),
+            Dtype::U8,
+            &[rows, columns / 2],
+            codes,
+        );
+        let groups = rows * (columns / 256);
+        let scales = (0..groups)
+            .flat_map(|_| {
+                let s = scale_spread * (0.5 + 0.5 * (self.noise() + 1.0));
+                f16::from_f32(s).to_le_bytes()
+            })
+            .collect();
+        self.add(
+            format!("{name}.weight_scale"),
+            Dtype::F16,
+            &[rows, columns / 256],
+            scales,
+        );
+        let offsets = (0..groups)
+            .flat_map(|_| {
+                let o = -7.5 + 1.5 * self.noise();
+                f16::from_f32(o).to_le_bytes()
+            })
+            .collect();
+        self.add(
+            format!("{name}.weight_offset"),
+            Dtype::F16,
+            &[rows, columns / 256],
+            offsets,
+        );
     }
 
     /// MXFP4 codes with the exponents of their scales, between 1/32 and 1/8.

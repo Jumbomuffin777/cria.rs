@@ -7,6 +7,7 @@
 pub mod activate;
 pub mod attention;
 pub mod delta;
+pub mod dflash;
 pub mod draft;
 pub mod experts;
 pub mod gate;

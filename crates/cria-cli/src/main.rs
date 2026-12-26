@@ -44,6 +44,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 /// Guesses per slot and step that suit most texts.
+#[cfg(any(feature = "vulkan", feature = "cuda"))]
 const DRAFTS: usize = 5;
 
 #[derive(Parser)]
@@ -84,6 +85,7 @@ fn open_bundle(path: &Path, loops: LoopArgs) -> Result<Arc<OcpBundle>> {
 }
 
 #[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)]
 enum Commands {
     /// Probe local GPUs (CUDA, Vulkan/Metal), CPU SIMD, RAM, and storage throughput.
     Probe {
@@ -215,15 +217,15 @@ enum Commands {
         /// with a new device or driver measures them.
         #[arg(long, default_value = "auto")]
         tuning: Tuning,
-        /// Who guesses the next tokens: `auto`, `mtp`, `ngram` or `off`. Guesses never change an answer.
+        /// Who guesses the next tokens: `auto`, `mtp`, `ngram`, `off`, or a drafter checkpoint path (e.g. DFlash-2). Guesses never change an answer.
         #[arg(long, default_value = "auto")]
         drafter: String,
-        /// Bundle of a small model with the same vocabulary that guesses instead.
+        /// Bundle or DFlash-2 checkpoint directory of a drafter model with the same vocabulary.
         #[arg(long)]
         draft: Option<PathBuf>,
-        /// Most guesses per slot and step.
-        #[arg(long, default_value_t = DRAFTS)]
-        drafts: usize,
+        /// Most guesses per slot and step (defaults to block_size - 1 for DFlash-2, or 5 otherwise).
+        #[arg(long)]
+        drafts: Option<usize>,
         /// Most VRAM to use, for example `20G`. By default the engine may use all that is free.
         #[arg(long)]
         vram_budget: Option<String>,
@@ -289,15 +291,15 @@ enum Commands {
         slots: usize,
         #[arg(long, default_value_t = 256)]
         max_tokens: usize,
-        /// Who guesses the next tokens: `auto`, `mtp`, `ngram` or `off`. Guesses never change an answer.
+        /// Who guesses the next tokens: `auto`, `mtp`, `ngram`, `off`, or a drafter checkpoint path (e.g. DFlash-2). Guesses never change an answer.
         #[arg(long, default_value = "auto")]
         drafter: String,
-        /// Bundle of a small model with the same vocabulary that guesses instead.
+        /// Bundle or DFlash-2 checkpoint directory of a drafter model with the same vocabulary.
         #[arg(long)]
         draft: Option<PathBuf>,
-        /// Most guesses per slot and step.
-        #[arg(long, default_value_t = DRAFTS)]
-        drafts: usize,
+        /// Most guesses per slot and step (defaults to block_size - 1 for DFlash-2, or 5 otherwise).
+        #[arg(long)]
+        drafts: Option<usize>,
         /// Zero is greedy.
         #[arg(long, default_value_t = 0.0)]
         temperature: f32,
@@ -697,8 +699,7 @@ fn main() -> Result<()> {
                     let cfg = tp.parent().map(|d| d.join("tokenizer_config.json"));
                     Some(CriaTokenizer::from_files(tp, cfg.as_deref())?)
                 }
-            } else if bundle.join("tokenizer.json").exists()
-                || bundle.join("tekken.json").exists()
+            } else if bundle.join("tokenizer.json").exists() || bundle.join("tekken.json").exists()
             {
                 Some(CriaTokenizer::from_dir(&bundle)?)
             } else {
@@ -816,6 +817,8 @@ fn main() -> Result<()> {
                 };
                 let format = parse_kv_format(&kv_format)?;
                 if batched || slots > 1 || !matches!(format, None | Some(KvFormat::F32)) {
+                    let drafter = parse_drafter(&drafter, draft)?;
+                    let drafts = resolve_drafts(drafts, &drafter)?;
                     let pages = |p: &Vec<u32>| (p.len() + max_tokens).div_ceil(PAGE_TOKENS);
                     let options = ServingOptions {
                         kv_tokens: prompts.iter().map(pages).sum::<usize>() * PAGE_TOKENS,
@@ -825,7 +828,7 @@ fn main() -> Result<()> {
                         vram_budget: vram_budget.as_deref().map(parse_bytes).transpose()?,
                         tuning,
                         drafts,
-                        drafter: parse_drafter(&drafter, draft)?,
+                        drafter,
                         ..ServingOptions::new(slots, longest)
                     };
                     if tiered || (plan.is_some() && !batched) {
@@ -1029,9 +1032,11 @@ fn main() -> Result<()> {
             rounds,
             vram_budget,
         } => {
+            let drafter = parse_drafter(&drafter, draft)?;
+            let drafts = resolve_drafts(drafts, &drafter)?;
             let options = ServingOptions {
                 drafts,
-                drafter: parse_drafter(&drafter, draft)?,
+                drafter,
                 vram_budget: vram_budget.as_deref().map(parse_bytes).transpose()?,
                 snapshot_bytes: 0,
                 ..ServingOptions::new(slots, 512 + max_tokens)
@@ -1308,6 +1313,19 @@ fn parse_drafter(name: &str, model: Option<PathBuf>) -> Result<DrafterChoice> {
     }
 }
 
+#[cfg(any(feature = "vulkan", feature = "cuda"))]
+fn resolve_drafts(explicit: Option<usize>, drafter: &DrafterChoice) -> Result<usize> {
+    if let Some(n) = explicit {
+        return Ok(n);
+    }
+    if let DrafterChoice::Model(path) = drafter
+        && cria_runtime::is_dflash2_dir(path)
+    {
+        return Ok(cria_runtime::DFlash2Config::from_dir(path)?.max_drafts());
+    }
+    Ok(DRAFTS)
+}
+
 /// GPU `number` of the probe, or else the first one for `backend`.
 #[cfg(any(feature = "vulkan", feature = "cuda"))]
 fn find_gpu<'a>(
@@ -1480,7 +1498,7 @@ fn bench_drafts(
             // The first round moves the prompts' experts to the device. Then they stay, because
             // moving them changes how sums are rounded.
             slots.keep_experts_in_place(round > 0);
-            for drafted in [false, true] {
+            for drafted in [true, false] {
                 slots.set_drafting(drafted);
                 for (seed, prompt) in prompts.iter().enumerate() {
                     slots.submit(Request {
@@ -1790,7 +1808,11 @@ fn bench_gpu_gemv(
     let fmt = match op {
         "gemv-mxfp4" => QuantFormat::Mxfp4E2m1,
         "gemv-mxfp8" => QuantFormat::Mxfp8E4m3,
-        other => bail!("unknown bench op '{other}' (expected gemv-mxfp4, gemv-mxfp8, or pack)"),
+        "product-nvfp4" => QuantFormat::Nvfp4E2m1,
+        "product-int4" => QuantFormat::FractionalQ4,
+        other => bail!(
+            "unknown bench op '{other}' (expected gemv-mxfp4, gemv-mxfp8, product-nvfp4, product-int4, or pack)"
+        ),
     };
 
     // Synthesize random-like weights and quantize using cria-ocp
@@ -1819,6 +1841,26 @@ fn bench_gpu_gemv(
     let x_h = client.create_from_slice(bytemuck::cast_slice(&x));
     let out_h = client.empty(m * 4);
 
+    let step_h = client.create_from_slice(bytemuck::cast_slice(&[1u32, 1, 1, 0]));
+    let fp4_mat = cria_kernels::blocks::product::Fp4Matrix {
+        data: w_data_h.clone(),
+        scales: w_scales_h.clone(),
+        m,
+        k,
+        factor: qt.tensor_scale,
+    };
+    let int4_mat = cria_kernels::blocks::product::Int4Matrix {
+        data: w_data_h.clone(),
+        scales: w_scales_h.clone(),
+        m,
+        k,
+    };
+    let row_count = cria_kernels::batch::gemm::RowCount {
+        step: step_h,
+        len: 4,
+        at: 0,
+        capacity: 1,
+    };
     let launch_once = || match fmt {
         QuantFormat::Mxfp4E2m1 => launch_gemv_mxfp4(
             &client,
@@ -1840,6 +1882,46 @@ fn bench_gpu_gemv(
             k,
             1,
         ),
+        QuantFormat::Nvfp4E2m1 => {
+            let split = m <= 512;
+            let g = cria_kernels::batch::gemm::Geometry {
+                tile: 1,
+                run: if split { 2 } else { 4 },
+                split,
+            };
+            cria_kernels::blocks::product::product_fp4(
+                &client,
+                &fp4_mat,
+                &x_h,
+                &out_h,
+                cria_kernels::blocks::product::Columns {
+                    stride: m,
+                    offset: 0,
+                },
+                &row_count,
+                g,
+            );
+        }
+        QuantFormat::FractionalQ4 => {
+            let split = m <= 512;
+            let g = cria_kernels::batch::gemm::Geometry {
+                tile: 1,
+                run: if split { 2 } else { 4 },
+                split,
+            };
+            cria_kernels::blocks::product::product_int4(
+                &client,
+                &int4_mat,
+                &x_h,
+                &out_h,
+                cria_kernels::blocks::product::Columns {
+                    stride: m,
+                    offset: 0,
+                },
+                &row_count,
+                g,
+            );
+        }
         _ => unreachable!(),
     };
 

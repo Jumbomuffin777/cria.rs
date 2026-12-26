@@ -2,6 +2,7 @@
 
 use crate::RuntimeError;
 use crate::blocks::BlockEngine;
+use crate::dflash::{DeviceDFlash2, dflash2_reserved_bytes, is_dflash2_dir};
 use crate::executor::{Executor, Limits, PAGE_TOKENS, SequentialExecutor};
 use crate::expert_cache::TieredExpertConfig;
 use crate::gpu_engine::{BatchEngine, GpuEngine, TuneReport};
@@ -44,7 +45,16 @@ impl std::str::FromStr for DrafterChoice {
             "off" => Self::Off,
             "mtp" => Self::Mtp,
             "ngram" => Self::Ngram,
-            other => return Err(format!("unknown drafter '{other}'")),
+            other => {
+                let path = Path::new(other);
+                if path.exists() || other.contains('/') || other.contains('\\') {
+                    Self::Model(path.to_path_buf())
+                } else {
+                    return Err(format!(
+                        "unknown drafter '{other}' (expected auto, off, mtp, ngram, or a drafter path)"
+                    ));
+                }
+            }
         })
     }
 }
@@ -130,7 +140,7 @@ fn choose_drafter(bundle: &OcpBundle, o: &ServingOptions) -> Result<DrafterChoic
 }
 
 fn with_drafter(
-    slots: SlotManager,
+    mut slots: SlotManager,
     choice: &DrafterChoice,
     client: &Client,
 ) -> Result<SlotManager, RuntimeError> {
@@ -138,6 +148,19 @@ fn with_drafter(
         DrafterChoice::Off | DrafterChoice::Auto => return Ok(slots),
         DrafterChoice::Mtp => Box::new(MtpDrafter::default()),
         DrafterChoice::Ngram => Box::new(NgramLookupDrafter::default()),
+        DrafterChoice::Model(path) if is_dflash2_dir(path) => {
+            let main = slots.limits();
+            let drafter = DeviceDFlash2::open(path, client.clone(), main.slots, main.context)?;
+            let cfg = drafter.config();
+            if cfg.vocab_size != main.vocab {
+                return Err(RuntimeError::Model(format!(
+                    "the DFlash-2 drafter knows {} tokens, but the model knows {}",
+                    cfg.vocab_size, main.vocab
+                )));
+            }
+            slots.executor_mut().watch(&cfg.target_layer_ids)?;
+            Box::new(drafter)
+        }
         DrafterChoice::Model(path) => {
             let main = slots.limits();
             let engine = GpuEngine::load_single(open_draft_model(path)?, client.clone())?;
@@ -181,10 +204,16 @@ pub fn plan_serving(
     topology.gpus.retain(|g| g.index == gpu);
     // A draft model takes its share before the model is placed.
     let reserved = match choose_drafter(bundle, o)? {
+        DrafterChoice::Model(path) if is_dflash2_dir(&path) => {
+            let rows = o.rows.max(o.slots * (1 + o.drafts));
+            dflash2_reserved_bytes(&path, o.slots, o.context, rows)?
+        }
         DrafterChoice::Model(path) => {
             let draft = open_draft_model(&path)?;
             let tensors = draft.manifest.tensors.iter();
-            tensors.map(|t| t.data_len + t.scale_len).sum::<u64>()
+            tensors
+                .map(|t| t.data_len + t.scale_len + t.offset_len)
+                .sum::<u64>()
         }
         _ => 0,
     };

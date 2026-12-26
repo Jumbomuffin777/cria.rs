@@ -231,8 +231,14 @@ def glm_loop(folder):
     tiny_glm5.glm_loop(folder)
 
 
+def dflash2(folder):
+    import tiny_dflash2
+
+    tiny_dflash2.dflash2(folder)
+
+
 RELEASED = [muse_glimmer, nemotron_h, dory2, nemochonk, nemochonk_flash, deepseek_v41]
-FAMILIES = {f.__name__: f for f in [*RELEASED, hy_v4_flash, glm_loop]}
+FAMILIES = {f.__name__: f for f in [*RELEASED, hy_v4_flash, glm_loop, dflash2]}
 
 
 def main():

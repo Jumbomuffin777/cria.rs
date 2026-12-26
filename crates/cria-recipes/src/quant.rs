@@ -13,6 +13,8 @@ pub enum QuantFormat {
     Mxfp4E2m1,
     /// Two-level NVFP4 (E2M1, block size 16, E4M3 scale + F32 tensor scale) -> 4.50 bpp.
     Nvfp4E2m1,
+    /// Affine uint4 (`0..=15`) with group size 256 and FP16 `(scale, fractional offset)` -> 4.125 bpp.
+    FractionalQ4,
     /// OCP MXFP6 (E3M2, block size 32, UE8M0 scale) -> 6.25 bpp.
     Mxfp6E3m2,
     /// OCP MXFP6 (E2M3, block size 32, UE8M0 scale) -> 6.25 bpp.
@@ -40,6 +42,8 @@ pub enum ScaleDtype {
     None,
     Ue8m0,
     E4m3,
+    /// Interleaved `(scale: f16, offset: f16)` pairs (4 bytes per block).
+    F16Pair,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -88,6 +92,7 @@ impl QuantFormat {
             | Self::Mxfp8E4m3
             | Self::Mxfp8E5m2 => 32,
             Self::Nvfp4E2m1 => 16,
+            Self::FractionalQ4 => 256,
             Self::Bf16 | Self::Fp16 | Self::Fp32 | Self::Fp8E4m3 | Self::Fp8E5m2 => 0,
         }
     }
@@ -100,6 +105,7 @@ impl QuantFormat {
             | Self::Mxfp8E4m3
             | Self::Mxfp8E5m2 => ScaleDtype::Ue8m0,
             Self::Nvfp4E2m1 => ScaleDtype::E4m3,
+            Self::FractionalQ4 => ScaleDtype::F16Pair,
             Self::Bf16 | Self::Fp16 | Self::Fp32 | Self::Fp8E4m3 | Self::Fp8E5m2 => {
                 ScaleDtype::None
             }
@@ -118,6 +124,7 @@ impl QuantFormat {
         match self {
             Self::Mxfp4E2m1 => 4.25,
             Self::Nvfp4E2m1 => 4.50,
+            Self::FractionalQ4 => 4.125,
             Self::Mxfp6E3m2 | Self::Mxfp6E2m3 => 6.25,
             Self::Mxfp8E4m3 | Self::Mxfp8E5m2 => 8.25,
             Self::Bf16 | Self::Fp16 => 16.0,
@@ -143,6 +150,16 @@ impl QuantFormat {
                 let padded_cols = align_up(cols, 16);
                 let data_bytes = rows * (padded_cols / 2);
                 let scale_bytes = rows * (padded_cols / 16);
+                PackedSizes {
+                    padded_cols,
+                    data_bytes,
+                    scale_bytes,
+                }
+            }
+            Self::FractionalQ4 => {
+                let padded_cols = align_up(cols, 256);
+                let data_bytes = rows * (padded_cols / 2);
+                let scale_bytes = rows * (padded_cols / 256) * 4;
                 PackedSizes {
                     padded_cols,
                     data_bytes,
@@ -192,6 +209,7 @@ impl QuantFormat {
         match self {
             Self::Mxfp4E2m1 => "mxfp4_e2m1",
             Self::Nvfp4E2m1 => "nvfp4_e2m1",
+            Self::FractionalQ4 => "fractional_q4",
             Self::Mxfp6E3m2 => "mxfp6_e3m2",
             Self::Mxfp6E2m3 => "mxfp6_e2m3",
             Self::Mxfp8E4m3 => "mxfp8_e4m3",

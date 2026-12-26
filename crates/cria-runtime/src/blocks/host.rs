@@ -1281,6 +1281,29 @@ impl Executor for HostBlocks {
         Ok(rows.cloned().collect())
     }
 
+    fn raw_embedding(&self, token: u32) -> Result<Vec<f32>, RuntimeError> {
+        Ok(self
+            .bundle
+            .row("model.embed_tokens.weight", token as usize)?)
+    }
+
+    fn project_lm_head_host(&self, hidden: &[f32]) -> Result<Vec<f32>, RuntimeError> {
+        let h = self.model.dimensions.hidden_size;
+        if h == 0 || !hidden.len().is_multiple_of(h) {
+            return Err(RuntimeError::Model(format!(
+                "lm_head input length {} is not a multiple of hidden_size {h}",
+                hidden.len()
+            )));
+        }
+        let rows = hidden.len() / h;
+        let vocab = self.model.dimensions.vocab_size;
+        let mut out = Vec::with_capacity(rows * vocab);
+        for row in hidden.chunks_exact(h) {
+            out.extend_from_slice(&linear(&self.head, row));
+        }
+        Ok(out)
+    }
+
     fn step(&mut self, segments: &[Segment<'_>]) -> Result<Vec<Output>, RuntimeError> {
         self.limits.check(segments)?;
         self.states.clear();

@@ -180,8 +180,9 @@ impl ModelArchitecture for MuseGlimmer {
             }
         } + ".weight";
         Some(match kind {
-            "weight" => Source::Weight(weight),
+            "weight" | "weight_packed" => Source::Weight(weight),
             "weight_scale" => Source::Scale(weight, ScalePart::Block),
+            "weight_offset" => Source::Scale(weight, ScalePart::Offset),
             "weight_scale_2" => Source::Scale(weight, ScalePart::Tensor),
             "input_scale" => Source::Scale(weight, ScalePart::Input),
             _ => return None,

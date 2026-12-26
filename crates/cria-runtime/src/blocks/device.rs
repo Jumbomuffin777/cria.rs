@@ -2266,6 +2266,32 @@ impl Executor for BlockEngine {
         Ok(rows.map(<[f32]>::to_vec).collect())
     }
 
+    fn raw_embedding(&self, token: u32) -> Result<Vec<f32>, RuntimeError> {
+        Ok(self
+            .bundle
+            .row("model.embed_tokens.weight", token as usize)?)
+    }
+
+    fn watched_device(&self) -> Option<(&Handle, usize, usize, usize)> {
+        let (ends, room) = self.watched.as_ref()?;
+        Some((
+            room,
+            ends.len(),
+            self.step.max_rows,
+            self.stream.count * self.stream.hidden,
+        ))
+    }
+
+    fn project_lm_head_device(
+        &self,
+        x: &Handle,
+        out: &Handle,
+        rows: &cria_kernels::batch::gemm::RowCount,
+    ) -> Result<bool, RuntimeError> {
+        self.head.run(&self.client, x, out, rows);
+        Ok(true)
+    }
+
     fn times(&self) -> StepTimes {
         self.times
     }

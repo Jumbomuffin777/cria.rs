@@ -51,6 +51,8 @@ pub enum Source {
 pub enum ScalePart {
     /// One factor per block of values.
     Block,
+    /// One additive zero-point/offset per block of values (e.g. `fractional_q4`).
+    Offset,
     /// One factor for the whole tensor.
     Tensor,
     /// One factor for every tensor whose name starts with the given one.

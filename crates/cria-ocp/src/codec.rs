@@ -565,6 +565,67 @@ pub(crate) fn quantize_chunk(
                 }
             }
         }
+        QuantFormat::FractionalQ4 => {
+            // Exact formula from Meta's qat_quantization_spec.json:
+            // span = where(high - low > 0, high - low, abs(high))
+            // scale = fp16(max(span / 15.0, 2^-24))
+            // offset = fp16(low / scale)
+            // q = rtne(w / scale - offset).clamp(0, 15)
+            // dequant = (q + offset) * scale
+            const MIN_SCALE: f32 = 1.0 / ((1u32 << 24) as f32);
+            let blocks_per_row = sizes.padded_cols / 256;
+            let row_data_bytes = sizes.padded_cols / 2;
+            let row_scale_bytes = blocks_per_row * 4;
+            let quant_row = |row_in: &[f32], row_data: &mut [u8], row_scales: &mut [u8]| {
+                for b in 0..blocks_per_row {
+                    let start = b * 256;
+                    let mut low = f32::INFINITY;
+                    let mut high = f32::NEG_INFINITY;
+                    let mut buf = [0.0f32; 256];
+                    for (i, slot) in buf.iter_mut().enumerate() {
+                        let v = row_in.get(start + i).copied().unwrap_or(0.0);
+                        *slot = v;
+                        low = low.min(v);
+                        high = high.max(v);
+                    }
+                    let span = if high - low > 0.0 {
+                        high - low
+                    } else {
+                        high.abs()
+                    };
+                    let scale_h = f16::from_f32((span / 15.0).max(MIN_SCALE));
+                    let scale = scale_h.to_f32();
+                    let offset_h = f16::from_f32(low / scale);
+                    let offset = offset_h.to_f32();
+                    let s_out = &mut row_scales[b * 4..(b + 1) * 4];
+                    s_out[0..2].copy_from_slice(&scale_h.to_le_bytes());
+                    s_out[2..4].copy_from_slice(&offset_h.to_le_bytes());
+                    let d_out = &mut row_data[b * 128..(b + 1) * 128];
+                    for (pair, byte) in d_out.iter_mut().enumerate() {
+                        let q0 = (buf[pair * 2] / scale - offset)
+                            .round_ties_even()
+                            .clamp(0.0, 15.0) as u8;
+                        let q1 = (buf[pair * 2 + 1] / scale - offset)
+                            .round_ties_even()
+                            .clamp(0.0, 15.0) as u8;
+                        *byte = (q0 & 0x0F) | ((q1 & 0x0F) << 4);
+                    }
+                }
+            };
+            if use_par && cols > 0 && row_data_bytes > 0 && row_scale_bytes > 0 {
+                data.par_chunks_exact_mut(row_data_bytes)
+                    .zip(scales.par_chunks_exact_mut(row_scale_bytes))
+                    .zip(values.par_chunks_exact(cols))
+                    .for_each(|((rd, rs), ri)| quant_row(ri, rd, rs));
+            } else {
+                for r in 0..rows {
+                    let ri = &values[r * cols..(r + 1) * cols];
+                    let rd = &mut data[r * row_data_bytes..(r + 1) * row_data_bytes];
+                    let rs = &mut scales[r * row_scale_bytes..(r + 1) * row_scale_bytes];
+                    quant_row(ri, rd, rs);
+                }
+            }
+        }
         QuantFormat::Mxfp6E3m2 | QuantFormat::Mxfp6E2m3 => {
             let is_e3m2 = format == QuantFormat::Mxfp6E3m2;
             let elem_max = if is_e3m2 { 28.0f32 } else { 7.5f32 };
@@ -690,6 +751,29 @@ pub fn dequantize_tensor(
     padded_shape: &[usize],
     format: QuantFormat,
 ) -> Result<Vec<f32>, OcpError> {
+    dequantize_tensor_planes(
+        data,
+        scales,
+        &[],
+        tensor_scale,
+        logical_shape,
+        padded_shape,
+        format,
+    )
+}
+
+/// Like [`dequantize_tensor`], also accepting a separate per-block `offsets` plane for unpacked
+/// affine formats (`QuantFormat::FractionalQ4`). When `offsets` is empty, `scales` holds
+/// interleaved `(scale_f16, offset_f16)` pairs.
+pub fn dequantize_tensor_planes(
+    data: &[u8],
+    scales: &[u8],
+    offsets: &[u8],
+    tensor_scale: Option<f32>,
+    logical_shape: &[usize],
+    padded_shape: &[usize],
+    format: QuantFormat,
+) -> Result<Vec<f32>, OcpError> {
     let (rows, cols) = if logical_shape.len() <= 1 {
         (1usize, logical_shape.first().copied().unwrap_or(0))
     } else {
@@ -765,6 +849,40 @@ pub fn dequantize_tensor(
                         }
                         if c1 < cols {
                             out[r * cols + c1] = e2m1_to_f32(byte >> 4) * s;
+                        }
+                    }
+                }
+            }
+        }
+        QuantFormat::FractionalQ4 => {
+            let blocks_per_row = padded_cols / 256;
+            let separate = !offsets.is_empty();
+            for r in 0..rows {
+                for b in 0..blocks_per_row {
+                    let idx = r * blocks_per_row + b;
+                    let (s, o) = if separate {
+                        let sb = idx * 2;
+                        (
+                            f16::from_le_bytes([scales[sb], scales[sb + 1]]).to_f32(),
+                            f16::from_le_bytes([offsets[sb], offsets[sb + 1]]).to_f32(),
+                        )
+                    } else {
+                        let sb = idx * 4;
+                        (
+                            f16::from_le_bytes([scales[sb], scales[sb + 1]]).to_f32(),
+                            f16::from_le_bytes([scales[sb + 2], scales[sb + 3]]).to_f32(),
+                        )
+                    };
+                    let base = r * (padded_cols / 2) + b * 128;
+                    for pair in 0..128 {
+                        let byte = data[base + pair];
+                        let c0 = b * 256 + pair * 2;
+                        let c1 = c0 + 1;
+                        if c0 < cols {
+                            out[r * cols + c0] = ((byte & 0x0F) as f32 + o) * s;
+                        }
+                        if c1 < cols {
+                            out[r * cols + c1] = ((byte >> 4) as f32 + o) * s;
                         }
                     }
                 }
@@ -1006,5 +1124,48 @@ mod tests {
             let err = rmse(&src, &dq);
             assert!(err < 0.08, "format {fmt:?} RMSE too high: {err}");
         }
+    }
+
+    #[test]
+    fn fractional_q4_roundtrip_interleaved_and_separate() {
+        let (rows, cols) = (4, 512);
+        let src: Vec<f32> = (0..rows * cols)
+            .map(|i| ((i as f32) * 0.137).sin() * 1.4 - 0.35 + ((i as f32) * 0.019).cos() * 0.5)
+            .collect();
+        let q = quantize_tensor(&src, &[rows, cols], QuantFormat::FractionalQ4).unwrap();
+        assert_eq!(q.data.len(), rows * cols / 2);
+        assert_eq!(q.scales.len(), (rows * cols / 256) * 4);
+        assert!(q.tensor_scale.is_none());
+
+        let dq_interleaved = dequantize_tensor(
+            &q.data,
+            &q.scales,
+            None,
+            &q.logical_shape,
+            &q.padded_shape,
+            QuantFormat::FractionalQ4,
+        )
+        .unwrap();
+        let err = rmse(&src, &dq_interleaved);
+        assert!(err < 0.09, "FractionalQ4 RMSE too high: {err}");
+
+        // Split interleaved [scale_f16, offset_f16] into separate planes (like safetensors).
+        let mut s_only = Vec::new();
+        let mut o_only = Vec::new();
+        for chunk in q.scales.as_chunks::<4>().0 {
+            s_only.extend_from_slice(&chunk[0..2]);
+            o_only.extend_from_slice(&chunk[2..4]);
+        }
+        let dq_separate = dequantize_tensor_planes(
+            &q.data,
+            &s_only,
+            &o_only,
+            None,
+            &q.logical_shape,
+            &q.padded_shape,
+            QuantFormat::FractionalQ4,
+        )
+        .unwrap();
+        assert_eq!(dq_interleaved, dq_separate);
     }
 }

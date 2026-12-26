@@ -33,6 +33,27 @@ class Checkpoint:
         scale = (scales.float() * factor).repeat_interleave(16, dim=1)
         self.values[f"{name}.weight"] = E2M1[codes] * scale
 
+    def fractional_q4(self, name, shape, scale_spread=0.015):
+        """Affine unsigned 4-bit codes (`fractional_q4`, gs=256): w = (q + offset) * scale."""
+        rows, columns = shape
+        assert columns % 256 == 0, f"{name}: columns {columns} must be multiple of 256"
+        codes = self.integers(0, 16, (rows, columns))
+        groups = columns // 256
+        scales = (scale_spread * (0.5 + torch.rand((rows, groups), generator=self.random))).to(
+            torch.float16
+        )
+        offsets = (-7.5 + 1.5 * (torch.rand((rows, groups), generator=self.random) * 2 - 1)).to(
+            torch.float16
+        )
+        self.tensors[f"{name}.weight_packed"] = (codes[:, 1::2] << 4 | codes[:, 0::2]).to(
+            torch.uint8
+        )
+        self.tensors[f"{name}.weight_scale"] = scales
+        self.tensors[f"{name}.weight_offset"] = offsets
+        s = scales.float().repeat_interleave(256, dim=1)
+        o = offsets.float().repeat_interleave(256, dim=1)
+        self.values[f"{name}.weight"] = (codes.float() + o) * s
+
     def mxfp4(self, name, shape):
         """Two codes per byte like NVFP4, and the exponent of a power of two per 32 codes."""
         rows, columns = shape
