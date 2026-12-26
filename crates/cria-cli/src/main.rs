@@ -83,6 +83,9 @@ fn open_bundle(path: &Path, loops: LoopArgs) -> Result<Arc<OcpBundle>> {
     Ok(Arc::new(bundle))
 }
 
+// The program has a single value of this, so its size does not matter. On Windows, paths are larger, and then
+// Clippy complains.
+#[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 enum Commands {
     /// Probe local GPUs (CUDA, Vulkan/Metal), CPU SIMD, RAM, and storage throughput.
