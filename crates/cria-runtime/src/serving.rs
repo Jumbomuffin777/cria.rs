@@ -150,7 +150,16 @@ fn with_drafter(
         DrafterChoice::Ngram => Box::new(NgramLookupDrafter::default()),
         DrafterChoice::Model(path) if is_dflash2_dir(path) => {
             let main = slots.limits();
-            let drafter = DeviceDFlash2::open(path, client.clone(), main.slots, main.context)?;
+            let drafter = match slots.executor().device_stream() {
+                Some((exec_client, stream)) => DeviceDFlash2::open_on_stream(
+                    path,
+                    exec_client,
+                    stream,
+                    main.slots,
+                    main.context,
+                )?,
+                None => DeviceDFlash2::open(path, client.clone(), main.slots, main.context)?,
+            };
             let cfg = drafter.config();
             if cfg.vocab_size != main.vocab {
                 return Err(RuntimeError::Model(format!(

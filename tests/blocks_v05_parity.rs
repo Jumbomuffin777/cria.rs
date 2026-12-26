@@ -624,7 +624,8 @@ fn dflash2_device_matches_the_host(device: &str, client: Client) {
         cfg.drafts = 7;
         cfg.outputs = 16;
         let mut engine = BlockEngine::new(bundle.clone(), client.clone(), cfg).unwrap();
-        let dev_e2e = DeviceDFlash2::open(&dir, client.clone(), 2, 64).unwrap();
+        let (exec_client, exec_stream) = engine.device_stream().unwrap();
+        let dev_e2e = DeviceDFlash2::open_on_stream(&dir, exec_client, exec_stream, 2, 64).unwrap();
         engine.watch(&dev_e2e.config().target_layer_ids).unwrap();
         let mut slots = SlotManager::new(Box::new(engine), SlotConfig::default())
             .with_drafter(Box::new(dev_e2e));

@@ -5,7 +5,9 @@ use crate::expert_cache::upload_parts;
 use cria_kernels::batch::gemm::{Fuse, Geometry, Matrix, RowCount, gemm};
 use cria_kernels::blocks::experts::{Stack, StackFormat};
 use cria_kernels::blocks::latent::HeadMatrices;
-use cria_kernels::blocks::product::{Columns, Fp4Matrix, Int4Matrix, product_fp4, product_int4};
+use cria_kernels::blocks::product::{
+    Columns, Fp4Matrix, Int4Matrix, four_bit_geometry, product_fp4, product_int4,
+};
 use cria_ocp::{OcpBundle, TensorView};
 use cria_recipes::QuantFormat;
 use cubecl::prelude::*;
@@ -356,7 +358,7 @@ impl Linear {
                         stride: self.m,
                         offset: *offset,
                     };
-                    let g = four_bit_geometry(w.m, rows.capacity);
+                    let g = four_bit_geometry(client, w.m, w.k, rows.capacity);
                     product_fp4(client, w, x, out, to, rows, g);
                 }
                 Weights::Int4(w) => {
@@ -364,7 +366,7 @@ impl Linear {
                         stride: self.m,
                         offset: *offset,
                     };
-                    let g = four_bit_geometry(w.m, rows.capacity);
+                    let g = four_bit_geometry(client, w.m, w.k, rows.capacity);
                     product_int4(client, w, x, out, to, rows, g);
                 }
             }
@@ -380,21 +382,4 @@ fn wide_geometry(w: &Matrix, rows: usize) -> Geometry {
         run: if w.m <= 512 || huge { 4 } else { 2 },
         split: w.m <= 512,
     }
-}
-
-/// Reading a huge matrix takes longer than using it, so more rows share each read.
-/// Up to 16 batch rows (e.g. DFlash-2 block verification) share one read of the 4-bit weights.
-/// Few, wide rows are split across the whole cube so enough blocks run in parallel.
-fn four_bit_geometry(m: usize, rows: usize) -> Geometry {
-    let huge = m > 1 << 16;
-    let split = m <= 512;
-    let tile = rows.min(if split { 8 } else { 16 });
-    let run = if split {
-        2
-    } else if tile == 1 || (huge && tile <= 8) {
-        4
-    } else {
-        2
-    };
-    Geometry { tile, run, split }
 }

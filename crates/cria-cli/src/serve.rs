@@ -57,7 +57,7 @@ pub struct ServeArgs {
     /// Bundle or DFlash-2 checkpoint directory of a drafter model with the same vocabulary.
     #[arg(long)]
     draft: Option<PathBuf>,
-    /// Most guesses per slot and step (defaults to block_size - 1 for DFlash-2, or 5 otherwise).
+    /// Most guesses per slot and step (defaults to min(block_size - 1, 7) for DFlash-2, or 5 otherwise).
     #[arg(long)]
     drafts: Option<usize>,
     /// Largest share of a decode step that other requests' prompts may add.

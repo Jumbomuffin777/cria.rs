@@ -109,6 +109,7 @@ struct SlotKv {
     v: Vec<Vec<f32>>,
     valid_start: usize,
     cached_end: Option<usize>,
+    prefix_saved: bool,
 }
 
 impl SlotKv {
@@ -118,12 +119,14 @@ impl SlotKv {
             v: vec![vec![0.0f32; ring_cap * kv_dim]; layers],
             valid_start: 0,
             cached_end: None,
+            prefix_saved: false,
         }
     }
 
     fn reset(&mut self) {
         self.valid_start = 0;
         self.cached_end = None;
+        self.prefix_saved = false;
     }
 }
 
@@ -612,6 +615,7 @@ impl HostDFlash2 {
         }
         skv.valid_start = start_pos;
         skv.cached_end = Some(target_len);
+        skv.prefix_saved = true;
         true
     }
 }
@@ -669,13 +673,15 @@ impl SpeculativeDrafter for HostDFlash2 {
                 continue;
             }
 
-            // Cache prompt prefix KV when transitioning from fresh prefill to decode.
+            // Cache prompt prefix KV once when transitioning from fresh prefill to decode.
             let start = s.tokens.len() - 1;
-            if self.slots[s.slot].valid_start == 0
+            if !self.slots[s.slot].prefix_saved
+                && self.slots[s.slot].valid_start == 0
                 && self.slots[s.slot].cached_end == Some(start)
                 && start >= PAGE_TOKENS
             {
                 self.save_prefix(s.slot, &s.tokens[..start]);
+                self.slots[s.slot].prefix_saved = true;
             }
 
             let verify_size = (s.limit + 1).min(self.config.block_size);

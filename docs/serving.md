@@ -50,9 +50,10 @@ A decoding request can check guesses of its next tokens in the same step. Every 
 |---|---|---|
 | `mtp` | The draft layer that was trained with the model | 2 to 3% of the model, planned with the rest |
 | `ngram` | What followed the last few tokens earlier in the same text | none |
+| `<dflash2-dir>` or `--draft <dflash2-dir>` | Companion DFlash-2 parallel block-diffusion drafter (`BF16`, `NVFP4`, or `INT4`) reading watched hidden states and sharing `lm_head` | drafter weights + sliding-window KV (codebooks stay mmap'd on host), reserved by the planner |
 | `--draft small.cria` | A small model with the same vocabulary | that model |
 
-`auto` takes the draft layer if the checkpoint has one, and n-grams otherwise. `--drafts` limits the guesses per slot and step. How many are really checked depends on how often they were right and on what a row costs at the moment, so guesses fade out when they do not pay.
+`auto` takes the draft layer if the checkpoint has one, and n-grams otherwise. `--drafts` limits the guesses per slot and step (defaulting to `min(block_size - 1, 7)` for DFlash-2, or `5` otherwise). How many are really checked depends on how often they were right and on what a row costs at the moment, so guesses fade out when they do not pay.
 
 ## Kernels and recordings
 

@@ -13,6 +13,7 @@ use super::selector::{CandidateSelector, ProposedBlock, merge_chunk_topk};
 use super::weights::DFlash2Checkpoint;
 use crate::RuntimeError;
 use crate::blocks::linear::Linear;
+use crate::device_memory::fixed;
 use crate::executor::{Executor, PAGE_TOKENS};
 use crate::sampling::{Dice, Sampling};
 use crate::speculative::{Draft, DraftSlot, Price, SpeculativeDrafter};
@@ -26,6 +27,7 @@ use cria_kernels::blocks::loops::add;
 use cria_kernels::blocks::norm::rms_norm;
 use cubecl::prelude::Client;
 use cubecl::server::Handle;
+use cubecl_environment::stream::StreamId;
 use half::f16;
 use std::collections::VecDeque;
 use std::path::Path;
@@ -79,6 +81,7 @@ struct DeviceLayer {
 struct SlotState {
     valid_start: usize,
     cached_end: Option<usize>,
+    prefix_saved: bool,
 }
 
 struct CachedPrefix {
@@ -148,6 +151,22 @@ impl DeviceDFlash2 {
     ) -> Result<Self, RuntimeError> {
         let ckpt = DFlash2Checkpoint::open(dir)?;
         Self::from_checkpoint(&ckpt, client, slots, context)
+    }
+
+    /// Open and allocate all fixed weights and buffers on `stream` with persistent allocations
+    /// so sharing `BlockEngine`'s stream stays strictly ordered and graph-capture safe.
+    pub fn open_on_stream(
+        dir: &Path,
+        client: Client,
+        stream: StreamId,
+        slots: usize,
+        context: usize,
+    ) -> Result<Self, RuntimeError> {
+        let dir = dir.to_path_buf();
+        let c = client.clone();
+        fixed(&[client], stream, move || {
+            Self::open(&dir, c, slots, context)
+        })
     }
 
     pub fn from_checkpoint(
@@ -350,7 +369,7 @@ impl DeviceDFlash2 {
         let mut done = 0usize;
         while done < count {
             let chunk = (count - done).min(CTX_CHUNK);
-            let cap = chunk.next_multiple_of(16);
+            let cap = chunk.next_power_of_two();
             concat_watched(
                 &self.client,
                 watched,
@@ -436,7 +455,7 @@ impl DeviceDFlash2 {
         let mut done = 0usize;
         while done < count {
             let chunk = (count - done).min(CTX_CHUNK);
-            let cap = chunk.next_multiple_of(16);
+            let cap = chunk.next_power_of_two();
             let src = &target_hidden_concat[done * concat_w..(done + chunk) * concat_w];
             let src_h = self.client.create_from_slice(bytemuck::cast_slice(src));
             copy_range(
@@ -504,7 +523,7 @@ impl DeviceDFlash2 {
     ) -> usize {
         let h = self.config.hidden_size;
         let verify_size = noise_embeddings.len() / h;
-        let cap = self.scratch.block_cap;
+        let cap = verify_size.next_power_of_two();
         let heads = self.config.num_attention_heads;
         let kv_heads = self.config.num_key_value_heads;
         let d = self.config.head_dim;
@@ -906,6 +925,7 @@ impl DeviceDFlash2 {
         self.slots[slot] = SlotState {
             valid_start: start_pos,
             cached_end: Some(target_len),
+            prefix_saved: true,
         };
         true
     }
@@ -920,7 +940,7 @@ impl DeviceDFlash2 {
         sampling: Sampling,
         dice: &mut Dice,
     ) -> Result<ProposedBlock, RuntimeError> {
-        let cap = self.scratch.draft_cap;
+        let cap = draft_rows.next_power_of_two();
         let step = self.make_step(draft_rows, cap);
         let rc = step.count(ROWS, cap);
         let ran = executor.project_lm_head_device(
@@ -1077,11 +1097,13 @@ impl SpeculativeDrafter for DeviceDFlash2 {
             }
 
             let start = s.tokens.len() - 1;
-            if self.slots[s.slot].valid_start == 0
+            if !self.slots[s.slot].prefix_saved
+                && self.slots[s.slot].valid_start == 0
                 && self.slots[s.slot].cached_end == Some(start)
                 && start >= PAGE_TOKENS
             {
                 self.save_prefix(s.slot, &s.tokens[..start])?;
+                self.slots[s.slot].prefix_saved = true;
             }
 
             let verify_size = (s.limit + 1).min(self.config.block_size);

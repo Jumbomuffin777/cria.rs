@@ -223,7 +223,7 @@ enum Commands {
         /// Bundle or DFlash-2 checkpoint directory of a drafter model with the same vocabulary.
         #[arg(long)]
         draft: Option<PathBuf>,
-        /// Most guesses per slot and step (defaults to block_size - 1 for DFlash-2, or 5 otherwise).
+        /// Most guesses per slot and step (defaults to min(block_size - 1, 7) for DFlash-2, or 5 otherwise).
         #[arg(long)]
         drafts: Option<usize>,
         /// Most VRAM to use, for example `20G`. By default the engine may use all that is free.
@@ -297,7 +297,7 @@ enum Commands {
         /// Bundle or DFlash-2 checkpoint directory of a drafter model with the same vocabulary.
         #[arg(long)]
         draft: Option<PathBuf>,
-        /// Most guesses per slot and step (defaults to block_size - 1 for DFlash-2, or 5 otherwise).
+        /// Most guesses per slot and step (defaults to min(block_size - 1, 7) for DFlash-2, or 5 otherwise).
         #[arg(long)]
         drafts: Option<usize>,
         /// Zero is greedy.
@@ -323,6 +323,9 @@ enum Commands {
         m: usize,
         #[arg(long, default_value_t = 16384)]
         k: usize,
+        /// Batch rows (`1` for decode, `16` for DFlash-2 verify, `64` for prefill).
+        #[arg(long, default_value_t = 1)]
+        rows: usize,
         #[arg(long, default_value_t = 20)]
         iters: usize,
         #[arg(long, default_value_t = 5)]
@@ -1060,6 +1063,7 @@ fn main() -> Result<()> {
             gpu,
             m,
             k,
+            rows,
             iters,
             warmup,
         } => {
@@ -1082,12 +1086,12 @@ fn main() -> Result<()> {
                 if op == "grouped-moe" {
                     bench_grouped_moe(client, peak, &backend, iters, warmup)?;
                 } else {
-                    bench_gpu_gemv(client, peak, &op, &backend, m, k, iters, warmup)?;
+                    bench_gpu_gemv(client, peak, &op, &backend, m, k, rows, iters, warmup)?;
                 }
             }
             #[cfg(not(any(feature = "vulkan", feature = "cuda")))]
             {
-                let _ = (backend, gpu, m, k, iters, warmup);
+                let _ = (backend, gpu, m, k, rows, iters, warmup);
                 bail!(
                     "rebuild cria-cli with `--features vulkan` or `--features cuda` to run GPU benchmarks"
                 );
@@ -1321,7 +1325,9 @@ fn resolve_drafts(explicit: Option<usize>, drafter: &DrafterChoice) -> Result<us
     if let DrafterChoice::Model(path) = drafter
         && cria_runtime::is_dflash2_dir(path)
     {
-        return Ok(cria_runtime::DFlash2Config::from_dir(path)?.max_drafts());
+        return Ok(cria_runtime::DFlash2Config::from_dir(path)?
+            .max_drafts()
+            .min(7));
     }
     Ok(DRAFTS)
 }
@@ -1529,13 +1535,15 @@ fn bench_drafts(
                     times[usize::from(drafted)].push(start.elapsed().as_secs_f64());
                 }
                 early = before.generated_tokens - first;
-                let now = slots.metrics();
-                counts = SlotMetrics {
-                    steps: now.steps - before.steps,
-                    drafted_tokens: now.drafted_tokens - before.drafted_tokens,
-                    accepted_tokens: now.accepted_tokens - before.accepted_tokens,
-                    ..now
-                };
+                if drafted {
+                    let now = slots.metrics();
+                    counts = SlotMetrics {
+                        steps: now.steps - before.steps,
+                        drafted_tokens: now.drafted_tokens - before.drafted_tokens,
+                        accepted_tokens: now.accepted_tokens - before.accepted_tokens,
+                        ..now
+                    };
+                }
                 let answer = outputs.into_iter().map(|o| o.generated_tokens);
                 answers[usize::from(drafted)] = answer.collect::<Vec<_>>();
             }
@@ -1802,6 +1810,7 @@ fn bench_gpu_gemv(
     backend: &str,
     m: usize,
     k: usize,
+    rows: usize,
     iters: usize,
     warmup: usize,
 ) -> Result<()> {
@@ -1814,6 +1823,7 @@ fn bench_gpu_gemv(
             "unknown bench op '{other}' (expected gemv-mxfp4, gemv-mxfp8, product-nvfp4, product-int4, or pack)"
         ),
     };
+    let rows = rows.max(1);
 
     // Synthesize random-like weights and quantize using cria-ocp
     let mut w_f32 = vec![0.0f32; m * k];
@@ -1824,7 +1834,7 @@ fn bench_gpu_gemv(
         *slot = (((h >> 40) as f32) / (1u64 << 24) as f32 - 0.5) * 1.2;
     }
     let qt = quantize_tensor(&w_f32, &[m, k], fmt)?;
-    let x: Vec<f32> = (0..k).map(|i| ((i as f32) * 0.031).cos()).collect();
+    let x: Vec<f32> = (0..rows * k).map(|i| ((i as f32) * 0.031).cos()).collect();
 
     // Spot-check correctness on row 0 and row m/2 against CPU dequantized dot
     let dq = dequantize_tensor(
@@ -1839,9 +1849,9 @@ fn bench_gpu_gemv(
     let w_data_h = upload_u32_padded(&client, &qt.data);
     let w_scales_h = upload_u32_padded(&client, &qt.scales);
     let x_h = client.create_from_slice(bytemuck::cast_slice(&x));
-    let out_h = client.empty(m * 4);
+    let out_h = client.empty(rows * m * 4);
 
-    let step_h = client.create_from_slice(bytemuck::cast_slice(&[1u32, 1, 1, 0]));
+    let step_h = client.create_from_slice(bytemuck::cast_slice(&[rows as u32, 1, rows as u32, 0]));
     let fp4_mat = cria_kernels::blocks::product::Fp4Matrix {
         data: w_data_h.clone(),
         scales: w_scales_h.clone(),
@@ -1859,7 +1869,7 @@ fn bench_gpu_gemv(
         step: step_h,
         len: 4,
         at: 0,
-        capacity: 1,
+        capacity: rows,
     };
     let launch_once = || match fmt {
         QuantFormat::Mxfp4E2m1 => launch_gemv_mxfp4(
@@ -1870,7 +1880,7 @@ fn bench_gpu_gemv(
             out_h.clone(),
             m,
             k,
-            1,
+            rows,
         ),
         QuantFormat::Mxfp8E4m3 => launch_gemv_mxfp8(
             &client,
@@ -1880,15 +1890,10 @@ fn bench_gpu_gemv(
             out_h.clone(),
             m,
             k,
-            1,
+            rows,
         ),
         QuantFormat::Nvfp4E2m1 => {
-            let split = m <= 512;
-            let g = cria_kernels::batch::gemm::Geometry {
-                tile: 1,
-                run: if split { 2 } else { 4 },
-                split,
-            };
+            let g = cria_kernels::blocks::product::four_bit_geometry(&client, m, k, rows);
             cria_kernels::blocks::product::product_fp4(
                 &client,
                 &fp4_mat,
@@ -1903,12 +1908,7 @@ fn bench_gpu_gemv(
             );
         }
         QuantFormat::FractionalQ4 => {
-            let split = m <= 512;
-            let g = cria_kernels::batch::gemm::Geometry {
-                tile: 1,
-                run: if split { 2 } else { 4 },
-                split,
-            };
+            let g = cria_kernels::blocks::product::four_bit_geometry(&client, m, k, rows);
             cria_kernels::blocks::product::product_int4(
                 &client,
                 &int4_mat,
@@ -1925,19 +1925,21 @@ fn bench_gpu_gemv(
         _ => unreachable!(),
     };
 
-    // Correctness check
+    // Correctness check (first and last batch row)
     launch_once();
     let out_bytes = client
         .read_one(out_h.clone())
         .map_err(|e| anyhow::anyhow!("read_one failed: {e:?}"))?;
     let gpu_out = bytemuck::cast_slice::<u8, f32>(&out_bytes);
     let mut max_err = 0.0f32;
-    for r in [0, 1, m / 3, m / 2, m - 1] {
-        let mut cpu_dot = 0.0f32;
-        for j in 0..k {
-            cpu_dot += dq[r * k + j] * x[j];
+    for b in [0, rows - 1] {
+        for r in [0, 1, m / 3, m / 2, m - 1] {
+            let mut cpu_dot = 0.0f32;
+            for j in 0..k {
+                cpu_dot += dq[r * k + j] * x[b * k + j];
+            }
+            max_err = max_err.max((gpu_out[b * m + r] - cpu_dot).abs());
         }
-        max_err = max_err.max((gpu_out[r] - cpu_dot).abs());
     }
     if max_err > 1e-2 {
         bail!("{op} correctness check failed on {backend}: max_err={max_err}");
@@ -1956,13 +1958,13 @@ fn bench_gpu_gemv(
     pollster::block_on(client.sync()).map_err(|e| anyhow::anyhow!("sync failed: {e:?}"))?;
     let elapsed = t0.elapsed().as_secs_f64().max(1e-9);
 
-    let total_bytes = (qt.data.len() + qt.scales.len() + k * 4 + m * 4) as f64;
+    let total_bytes = (qt.data.len() + qt.scales.len() + rows * k * 4 + rows * m * 4) as f64;
     let gb_s = (total_bytes * (iters as f64)) / (elapsed * 1e9);
+    let ms = elapsed * 1e3 / iters as f64;
     println!(
-        "Bench {op} [{backend}] {m}x{k} ({:.1} MB tensor): {} | max_err={max_err:.5} | {iters} iters in {:.4}s",
+        "Bench {op} [{backend}] {m}x{k} r={rows} ({:.1} MB): {} | {ms:.3} ms/iter | max_err={max_err:.5} | {iters} iters in {elapsed:.4}s",
         total_bytes / 1e6,
         bandwidth(gb_s, peak),
-        elapsed
     );
     Ok(())
 }

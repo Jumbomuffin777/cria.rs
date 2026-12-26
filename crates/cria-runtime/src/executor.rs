@@ -172,6 +172,18 @@ pub trait Executor {
         None
     }
 
+    /// Device compute client and stream owned by this executor, when running on GPU.
+    /// Companion GPU drafters (such as DFlash-2) must run on this client and stream so
+    /// shared handles (`watched_device`, `project_lm_head_device`) stay strictly ordered.
+    fn device_stream(
+        &self,
+    ) -> Option<(
+        cubecl::prelude::Client,
+        cubecl_environment::stream::StreamId,
+    )> {
+        None
+    }
+
     /// Apply the target model's raw `lm_head` on device (`x: [capacity, hidden]` ->
     /// `out: [capacity, vocab]`), returning `Ok(true)` if executed on device.
     fn project_lm_head_device(
