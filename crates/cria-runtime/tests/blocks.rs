@@ -9,6 +9,7 @@ use common::{
 };
 use cria_ocp::OcpBundle;
 use cria_runtime::{Executor, HostBlocks, top1_argmax};
+use rayon::prelude::*;
 use std::sync::Arc;
 
 fn host(bundle: &Arc<OcpBundle>, slots: usize, context: usize) -> HostBlocks {
@@ -113,10 +114,9 @@ fn draft_passes_do_not_depend_on_their_shape() {
 #[test]
 fn round_off_does_not_decide_results() {
     let family = FAMILIES.iter().find(|f| f.name == "deepseek_v41").unwrap();
-    let temp = tempfile::tempdir().unwrap();
     let run = |nudge: Option<(u64, f32)>| {
+        let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().join("nudged");
-        let _ = std::fs::remove_dir_all(&dir);
         let published = dir.join(family.name);
         std::fs::create_dir_all(&published).unwrap();
         deepseek_v41::write_nudged(&published, nudge);
@@ -126,15 +126,16 @@ fn round_off_does_not_decide_results() {
         (rows, answers(engine, family.vocab, Guesses::Off).0)
     };
     let (exact, expected) = run(None);
-    // GPUs differ from the CPU as much as with the smaller nudge.
-    for by in [1e-7, 3e-7] {
-        for seed in 1..=8 {
-            let (rows, answers) = run(Some((seed, by)));
-            let worst = distance(&rows, &exact);
-            assert!(worst < 2e-5, "nudge {seed} by {by:e}: {worst}");
-            assert_eq!(answers, expected, "nudge {seed} by {by:e}");
-        }
-    }
+    // GPUs differ from the CPU as much as with the smallest nudge. Processors differ as well, in the last bit
+    // of `exp` or in the order of a sum. The largest nudge leaves room for both.
+    let nudges = [1e-7, 3e-7, 5e-7].map(|by| (1..=8).map(move |seed| (seed, by)));
+    let nudges: Vec<(u64, f32)> = nudges.into_iter().flatten().collect();
+    nudges.into_par_iter().for_each(|(seed, by)| {
+        let (rows, answers) = run(Some((seed, by)));
+        let worst = distance(&rows, &exact);
+        assert!(worst < 2e-5, "nudge {seed} by {by:e}: {worst}");
+        assert_eq!(answers, expected, "nudge {seed} by {by:e}");
+    });
 }
 
 /// Small checkpoints in the published layouts, against what the official code makes of them.

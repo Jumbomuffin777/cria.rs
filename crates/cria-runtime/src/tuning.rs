@@ -64,9 +64,11 @@ pub struct TuneDevice {
 
 impl TuneDevice {
     pub fn new(gpu: &GpuDeviceInfo, backend: &str) -> Self {
-        let device = match gpu.device_id {
-            Some(id) => format!("{} ({id:04x})", gpu.name),
-            None => gpu.name.clone(),
+        let device = match (gpu.device_id, gpu.sm_count) {
+            (Some(id), _) => format!("{} ({id:04x})", gpu.name),
+            // Apple sells the same GPU with different numbers of cores.
+            (None, Some(cores)) if gpu.supports_metal => format!("{} ({cores} cores)", gpu.name),
+            (None, _) => gpu.name.clone(),
         };
         Self {
             device,

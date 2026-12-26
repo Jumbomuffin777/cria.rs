@@ -5,11 +5,15 @@
 //! - Gates: **KL-divergence < 0.05** and **>= 95% top-1 agreement** vs pure-Rust BF16 reference.
 //! - Verifies multi-stage asymmetric split matches single-stage GPU execution.
 
+#[cfg(feature = "gpu")]
+#[path = "common/gpu.rs"]
+mod gpu;
+
 use cria_ocp::open_source;
-#[cfg(any(feature = "vulkan", feature = "cuda"))]
+#[cfg(feature = "gpu")]
 use cria_ocp::{OcpBundle, PackOptions, pack_bundle};
 use cria_recipes::ModelRecipe;
-#[cfg(any(feature = "vulkan", feature = "cuda"))]
+#[cfg(feature = "gpu")]
 use cria_recipes::QuantRecipe;
 use cria_runtime::{Qwen4State, ReferenceEngine};
 use half::bf16;
@@ -85,7 +89,7 @@ fn reference_qwen4_tiny_fixture_runs_and_updates_states() {
     assert_eq!(state.recent_tokens, [19, 3, 88]);
 }
 
-#[cfg(any(feature = "vulkan", feature = "cuda"))]
+#[cfg(feature = "gpu")]
 fn run_backend_parity_suite(backend_name: &str, client: cubecl::client::Client) {
     use cria_kernels::{launch_gemv_bf16, launch_gemv_mxfp4, launch_gemv_mxfp8};
     use cria_ocp::{dequantize_tensor, quantize_tensor};
@@ -233,20 +237,7 @@ fn run_backend_parity_suite(backend_name: &str, client: cubecl::client::Client) 
     assert!(stage_diff < 1e-5, "multi-stage diff too high: {stage_diff}");
 }
 
-#[cfg(feature = "vulkan")]
-#[test]
-fn qwen4_v02_parity_vulkan() {
-    let client = cubecl::Device::Wgpu(
-        cubecl::device::WgpuDevice::new(cubecl::device::WgpuDeviceKind::DefaultDevice)
-            .on(cubecl::device::WgpuBackend::Vulkan),
-    )
-    .client();
-    run_backend_parity_suite("vulkan", client);
-}
-
-#[cfg(feature = "cuda")]
-#[test]
-fn qwen4_v02_parity_cuda() {
-    let client = cubecl::Device::Cuda(cubecl::device::CudaDevice::new(0)).client();
-    run_backend_parity_suite("cuda", client);
+#[cfg(feature = "gpu")]
+gpu::gpu_tests! {
+    qwen4_v02_parity: crate::run_backend_parity_suite;
 }

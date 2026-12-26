@@ -1,9 +1,11 @@
 //! The block engine on GPUs, against the same blocks on the CPU and against the official code.
 
-#![cfg(any(feature = "vulkan", feature = "cuda"))]
+#![cfg(feature = "gpu")]
 
 #[path = "common/blocks.rs"]
 mod common;
+#[path = "common/gpu.rs"]
+mod gpu;
 
 use common::{
     FAMILIES, Family, Guesses, REFERENCES, answers, distance, draft_logits, guess, guessers,
@@ -14,6 +16,7 @@ use cria_planner::{BatchShape, KvFormat, batch_memory};
 use cria_recipes::ModelRecipe;
 use cria_runtime::{BatchConfig, BlockEngine, Executor, HostBlocks, Output, Outputs, top1_argmax};
 use cubecl::prelude::Client;
+use gpu::*;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
@@ -78,19 +81,8 @@ macro_rules! tests {
 tests!(cuda);
 #[cfg(feature = "vulkan")]
 tests!(vulkan);
-
-#[cfg(feature = "cuda")]
-fn cuda() -> Client {
-    cubecl::Device::Cuda(cubecl::device::CudaDevice::new(0)).client()
-}
-
-/// `CUBECL_WGPU_DEFAULT_DEVICE` can choose another GPU, or `Cpu` for a software driver.
-#[cfg(feature = "vulkan")]
-fn vulkan() -> Client {
-    let gpu = cubecl::device::WgpuDeviceKind::DefaultDevice;
-    let device = cubecl::device::WgpuDevice::new(gpu).on(cubecl::device::WgpuBackend::Vulkan);
-    cubecl::Device::Wgpu(device).client()
-}
+#[cfg(feature = "metal")]
+tests!(metal);
 
 fn family(name: &str) -> &'static Family {
     FAMILIES.iter().find(|family| family.name == name).unwrap()

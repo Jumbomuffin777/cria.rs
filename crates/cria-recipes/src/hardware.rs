@@ -107,6 +107,16 @@ impl HardwareRecipe {
         Ok(recipe)
     }
 
+    /// The recipe with the memory limits for GPUs of `vendor`. All cards share that of a desktop card, which
+    /// leaves room for other programs.
+    pub fn builtin(vendor: &str) -> Self {
+        let text = match vendor {
+            "apple" => include_str!("../../../recipes/hardware/apple-m-metal.toml"),
+            _ => include_str!("../../../recipes/hardware/nvidia-sm89-ada.toml"),
+        };
+        Self::from_toml_str(text).expect("built-in recipes are valid")
+    }
+
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self, RecipeError> {
         let path = path.as_ref();
         let text = std::fs::read_to_string(path).map_err(|source| RecipeError::Io {

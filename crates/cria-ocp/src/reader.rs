@@ -140,7 +140,8 @@ impl OcpBundle {
 
     /// Give up the memory of mapped pages that were read. They stay in the system's file cache, where
     /// any program can take their memory, and come back when they are used again. Windows otherwise
-    /// counts everything that was ever read as memory of this process.
+    /// counts everything that was ever read as memory of this process. macOS would rather compress the
+    /// memory of programs, that of the GPU included, than give up pages that were just read.
     pub fn release_pages(&self) {
         #[cfg(windows)]
         for map in &self.mmaps {
@@ -151,6 +152,12 @@ impl OcpBundle {
             // SAFETY: the range is a live mapping. Unlocking pages that are not locked only takes them
             // out of the working set, and the call then reports an error that means nothing here.
             unsafe { VirtualUnlock(map.as_ptr().cast(), map.len()) };
+        }
+        #[cfg(target_os = "macos")]
+        for map in &self.mmaps {
+            // SAFETY: the mapping is shared and read-only, so its pages come back from the file. Without the
+            // hint, the system only works harder.
+            let _ = unsafe { map.unchecked_advise(memmap2::UncheckedAdvice::DontNeed) };
         }
     }
 

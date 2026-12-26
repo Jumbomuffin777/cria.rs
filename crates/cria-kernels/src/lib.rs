@@ -1,7 +1,7 @@
 //! Portable CubeCL (`=0.11.4`) + CubeK (`=0.3.1`) compute layer.
 //!
 //! By design, this crate enables **zero** CubeCL hardware runtime features. Only binary crates
-//! (such as `cria-cli`) select concrete runtimes (`cuda`, `vulkan`, `hip`, `metal-native`, `cpu`).
+//! (such as `cria-cli`) select concrete runtimes (`cuda`, `vulkan`, `metal`, `hip`, `cpu`).
 
 pub mod batch;
 pub mod blocks;
@@ -32,6 +32,8 @@ pub enum BackendKind {
     CudaLlvm,
     CudaCpp,
     VulkanSpirv,
+    /// Metal through wgpu, with kernels in Metal's own language.
+    MetalMsl,
     Hip,
     MetalNative,
     Cpu,

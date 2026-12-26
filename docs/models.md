@@ -4,28 +4,28 @@ A model can be described correctly and still fail on a device. So this page keep
 
 | Level | What it takes |
 |---|---|
-| **Real weights** | The published weights were loaded and compared with a trusted reference on CUDA and Vulkan. |
+| **Real weights** | The published weights were loaded and compared with a trusted reference on CUDA, Vulkan and Metal. |
 | **Pretested** | Every tensor in the real shard headers has a place, with the right type, shape and scales. A small model with the same architecture gives the logits of the official code on CUDA **and** Vulkan. |
 
 ## Status
 
-| Model | Level | Headers | Small model against the official code | Differences on CUDA, a Radeon and Arc |
+| Model | Level | Headers | Small model against the official code | Differences on CUDA, a Radeon, Arc and Metal |
 |---|---|---|---|---|
-| `Qwen/Qwen4-35B-A3B` | **Real weights** | 64,361 tensors | see [the baseline](qwen4-baseline.md) and [the measurements](v0.4-benchmarks.md) | [CUDA](qwen4-baseline.md), [Radeon](v0.4-benchmarks.md#vulkan-on-a-radeon) and [Arc](intel-arc.md#real-weights) |
-| `meta-models/Muse-Glimmer-1.5-30B-NVFP4` | **[Real weights](#real-weights)** | 2,778 tensors | 50 of 50 top tokens | 4.0e-6, 4.4e-6 and 3.7e-6 |
-| `nvidia/Nemotron-Labs-Cascade-3-30B-A3B` | Pretested | 6,243 tensors | 50 of 50 top tokens | 8.2e-7, 7.5e-7 and 8.0e-7 |
-| `nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16` | **[Real weights](#real-weights)** | 774 tensors | 50 of 50 top tokens, with 1, 2 and 3 passes and with shared keys | 9.6e-7, 9.3e-7 and 9.5e-7 |
-| `mistralai/NemoChonk-Nano-95B-A7B-Preview` | Pretested | 60,861 tensors | 50 of 50 top tokens, and 48 of 48 from the draft layers | 1.2e-6, 1.5e-6 and 1.5e-6 |
-| `mistralai/NemoChonk-Flash-422B-A24B-Preview` | Pretested | 77,432 tensors | the same, with the settings in which it differs from Nano | 9.4e-7, 1.0e-6 and 9.3e-7 |
-| `tencent/Hy4.1-flash` | Pretested | 1,968 tensors | 50 of 50 top tokens | 7.5e-6, 5.7e-6 and 5.1e-6 |
-| `deepseek-ai/DeepSeek-V4.1-Flash-1214` | Pretested | 96,085 tensors | 24 of 24 top tokens | 4.2e-7, 5.1e-7 and 4.4e-7 |
-| `zai-org/GLM-5.4` | Pretested | 118,980 tensors | 50 of 50 top tokens, with three runs of the loop | 5.2e-6, 5.4e-6 and 6.1e-6 |
+| `Qwen/Qwen4-35B-A3B` | **Real weights** | 64,361 tensors | see [the baseline](qwen4-baseline.md) and [the measurements](v0.4-benchmarks.md) | [CUDA](qwen4-baseline.md), [Radeon](v0.4-benchmarks.md#vulkan-on-a-radeon), [Arc](intel-arc.md#real-weights) and [Metal](apple-metal.md#real-weights) |
+| `meta-models/Muse-Glimmer-1.5-30B-NVFP4` | **[Real weights](#real-weights)** | 2,778 tensors | 50 of 50 top tokens | 4.0e-6, 4.4e-6, 3.7e-6 and 5.1e-6 |
+| `nvidia/Nemotron-Labs-Cascade-3-30B-A3B` | Pretested | 6,243 tensors | 50 of 50 top tokens | 8.2e-7, 7.5e-7, 8.0e-7 and 7.8e-7 |
+| `nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16` | **[Real weights](#real-weights)** | 774 tensors | 50 of 50 top tokens, with 1, 2 and 3 passes and with shared keys | 9.6e-7, 9.3e-7, 9.5e-7 and 1.1e-6 |
+| `mistralai/NemoChonk-Nano-95B-A7B-Preview` | Pretested | 60,861 tensors | 50 of 50 top tokens, and 48 of 48 from the draft layers | 1.2e-6, 1.5e-6, 1.5e-6 and 1.7e-6 |
+| `mistralai/NemoChonk-Flash-422B-A24B-Preview` | Pretested | 77,432 tensors | the same, with the settings in which it differs from Nano | 9.4e-7, 1.0e-6, 9.3e-7 and 9.6e-7 |
+| `tencent/Hy4.1-flash` | Pretested | 1,968 tensors | 50 of 50 top tokens | 7.5e-6, 5.7e-6, 5.1e-6 and 4.6e-6 |
+| `deepseek-ai/DeepSeek-V4.1-Flash-1214` | Pretested | 96,085 tensors | 24 of 24 top tokens | 4.2e-7, 5.1e-7, 4.4e-7 and 4.3e-7 |
+| `zai-org/GLM-5.4` | Pretested | 118,980 tensors | 50 of 50 top tokens, with three runs of the loop | 5.2e-6, 5.4e-6, 6.1e-6 and 5.3e-6 |
 
-The numbers are the largest difference between two logits, relative to the largest logit: on CUDA with an RTX 4090, and on Vulkan with a Radeon 8060S and with [an Arc Pro B70, B65 or B60](intel-arc.md), which all give the same. The same tests compare each device with the engine for the CPU: layer by layer, with steps of every shape, two slots, shared prefixes, guesses, and weights that were packed to 4 and 8 bits.
+The numbers are the largest difference between two logits, relative to the largest logit: on CUDA with an RTX 4090, on Vulkan with a Radeon 8060S and with [an Arc Pro B70, B65 or B60](intel-arc.md), which all give the same, and on [Metal](apple-metal.md) with an M5 Max. The same tests compare each device with the engine for the CPU: layer by layer, with steps of every shape, two slots, shared prefixes, guesses, and weights that were packed to 4 and 8 bits.
 
 On an RTX 4090, Vulkan has only run the tests of Muse Glimmer.
 
-CI has no GPU. But it runs the same tests on a software Vulkan driver with eight lanes, against the engine for the CPU. Real drivers round and schedule differently, so run them again on GPUs after a change to kernels or to the engine. They are in `tests/blocks_v05_parity.rs`:
+CI has no GPU for CUDA or Vulkan. But it runs the same tests on a software Vulkan driver with eight lanes and on the virtual GPU of a Mac, against the engine for the CPU. Real drivers round and schedule differently, so run them again on GPUs after a change to kernels or to the engine. They are in `tests/blocks_v05_parity.rs`:
 
 ```bash
 pip install -r tools/requirements-reference.txt
@@ -38,25 +38,25 @@ python tools/tiny_reference.py /tmp/tiny glm_loop
 CRIA_TINY=/tmp/tiny cargo test -p cria-cli --features vulkan,cuda --test blocks_v05_parity -- --include-ignored --nocapture
 ```
 
-Every CI run also keeps `/tmp/tiny` as the artifact `tiny-reference`, so the official code does not have to be installed. Add `cuda::`, `vulkan::` or the name of a family to run less.
+Every CI run also keeps `/tmp/tiny` as the artifact `tiny-reference`, so the official code does not have to be installed. Add `cuda::`, `vulkan::` or the name of a family to run less. On a Mac, build with `--features metal` instead.
 
-Qwen4 keeps its own engine. It shares the checkpoint reader, the packer and the checks of a step with the new code, and its tests with small models pass on CUDA and Vulkan since then.
+Qwen4 keeps its own engine. It shares the checkpoint reader, the packer and the checks of a step with the new code, and its tests with small models pass on CUDA, Vulkan and Metal since then.
 
 ## Real weights
 
 `tools/real_reference.py` runs the official code with the published weights on a CPU, in float32, and writes down its logits. `tests/blocks_real_parity.rs` compares them with those of a device. One text is a chat with a question and its answer. The other one has 2,300 tokens, which is more than the window of Muse Glimmer.
 
-| Model | Tokens compared | RTX 4090, CUDA | Radeon 8060S | Arc Pro B70, B65, B60 |
-|---|---|---|---|---|
-| Dory2.0, 2 passes | 158 | 158 top tokens, 2.1e-5 | 158 top tokens, 2.1e-5 | 158 top tokens, 2.1e-5 |
-| Dory2.0, 4 passes | 158 | 158 top tokens, 2.2e-5 | 158 top tokens, 2.1e-5 | 158 top tokens, 2.2e-5 |
-| Dory2.0, long text | the last 128 | 128 top tokens, 4.6e-5 | 128 top tokens, 4.7e-5 | 128 top tokens, 4.7e-5 |
-| Muse Glimmer | 379 | 379 top tokens, 1.8e-5 | 379 top tokens, 2.1e-5 | 379 top tokens, 2.3e-5 |
-| Muse Glimmer, long text | the last 128 | 128 top tokens, 5.9e-4 | 128 top tokens, 5.7e-4 | 128 top tokens, 5.5e-4 |
+| Model | Tokens compared | RTX 4090, CUDA | Radeon 8060S | Arc Pro B70, B65, B60 | M5 Max, Metal |
+|---|---|---|---|---|---|
+| Dory2.0, 2 passes | 158 | 158 top tokens, 2.1e-5 | 158 top tokens, 2.1e-5 | 158 top tokens, 2.1e-5 | 158 top tokens, 2.1e-5 |
+| Dory2.0, 4 passes | 158 | 158 top tokens, 2.2e-5 | 158 top tokens, 2.1e-5 | 158 top tokens, 2.2e-5 | 158 top tokens, 2.2e-5 |
+| Dory2.0, long text | the last 128 | 128 top tokens, 4.6e-5 | 128 top tokens, 4.7e-5 | 128 top tokens, 4.7e-5 | 128 top tokens, 4.7e-5 |
+| Muse Glimmer | 379 | 379 top tokens, 1.8e-5 | 379 top tokens, 2.1e-5 | 379 top tokens, 2.3e-5 | 379 top tokens, 2.2e-5 |
+| Muse Glimmer, long text | the last 128 | 128 top tokens, 5.9e-4 | 128 top tokens, 5.7e-4 | 128 top tokens, 5.5e-4 | 128 top tokens, 6.3e-4 |
 
 The mean KL divergence is 3e-8 to 1.4e-7 in all of them. Behind its window, Muse Glimmer amplifies round-off: two runs of the official code that only round the rotary angles differently are 7.2e-4 apart. With 2 passes, the official code of Dory2.0 also picks every one of the 120 tokens that the devices answered.
 
-The server was checked with both models on Arc: thinking stays apart from the answer, and four requests at once get the same answers as alone. Dory2.0 also calls tools. [Speeds](intel-arc.md#speed).
+The server was checked with both models on Arc: thinking stays apart from the answer, and four requests at once get the same answers as alone. Dory2.0 also calls tools. Speeds are on the pages of [Arc](intel-arc.md#speed), with the RTX 4090 and the Radeon, and of [Metal](apple-metal.md#speed).
 
 ```bash
 python tools/real_reference.py Dory2.0-4B-BF16 out --prompt "Why is the sky blue?" --answer "$ANSWER" --passes 2 4

@@ -116,6 +116,11 @@ impl GpuQuantMatrix {
         };
         let part = |handle: &Handle, parts: &[&[u8]], i: usize| {
             let before: usize = parts[..i].iter().map(|p| p.len()).sum();
+            // On Metal, wgpu binds a buffer only from multiples of 32 bytes. Parts of tiny matrices can start
+            // elsewhere.
+            if !before.is_multiple_of(32) {
+                return upload_padded_u32(client, parts[i]);
+            }
             let end = before + parts[i].len();
             // The allocation itself may be padded.
             let size = handle.size_in_used() as usize;

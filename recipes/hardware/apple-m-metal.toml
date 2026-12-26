@@ -1,16 +1,19 @@
+# Apple silicon, as `cria probe` describes an M5 Max with 40 GPU cores.
 schema_version = 1
 
 [meta]
 id = "apple-m-metal"
 vendor = "apple"
-arch = "apple-gpu-family9"
+arch = "apple-gpu-family10"
 
 [backend]
-preferred = "metal-native"
-fallback = "vulkan"
+# Through wgpu, with kernels in Metal's own language.
+preferred = "metal"
+fallback = "metal-native"
 allow_ptx_escape_hatch = false
 
 [compute]
+# Metal's interface allows 4 to 64 lanes, but these GPUs always have 32.
 plane_width = 32
 cooperative_matrix = true
 manual_mma = false
@@ -23,19 +26,22 @@ bm = 1
 bn = 64
 bk = 64
 stages = 2
-num_planes = 4
+num_planes = 8
 
 [tiles.prefill]
 bm = 32
 bn = 64
 bk = 32
 stages = 2
-num_planes = 4
+num_planes = 8
 
 [memory]
+# The GPU uses the same memory as all programs. This much stays free for them and for the engine's own needs.
 vram_reserve_mb = 2048
-peak_bandwidth_gbps = 400.0
-alignment_bytes = 4096
+# An M5 Max with 32 GPU cores has 460.
+peak_bandwidth_gbps = 614.0
+# A page of memory
+alignment_bytes = 16384
 kv_cache_dtype = "fp16"
 
 [multi_gpu]
@@ -46,7 +52,8 @@ collective_transport = "pinned_host_ring"
 expert_hot_cache_fraction = 0.80
 
 [host_tiers]
+# Of all memory. The part that the GPU takes is subtracted from it.
 ram_budget_fraction = 0.80
-cpu_simd_overflow = false
+cpu_simd_overflow = true
 nvme_direct_io = false
 nvme_prefetch_layers = 1

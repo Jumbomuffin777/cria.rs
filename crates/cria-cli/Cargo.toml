@@ -56,15 +56,17 @@ path = "../../tests/qwen4_real_parity.rs"
 
 [features]
 default = []
-vulkan = ["dep:cubecl", "cubecl/vulkan", "server"]
-cuda = ["dep:cubecl", "cubecl/cuda", "server"]
+vulkan = ["gpu", "cubecl/vulkan"]
+cuda = ["gpu", "cubecl/cuda"]
+# Metal through wgpu. It does nothing on systems other than macOS.
+metal = ["gpu", "cubecl/metal"]
 cuda-cpp = ["dep:cubecl", "cubecl/cuda", "cubecl/cuda-cpp"]
 hip = ["dep:cubecl", "cubecl/hip"]
 metal-native = ["dep:cubecl", "cubecl/metal-native"]
 cpu = ["dep:cubecl", "cubecl/cpu"]
 persistence = ["dep:cubecl", "cubecl/persistence"]
-# `cria serve`, which needs one of the GPU backends
-server = ["dep:cria-server", "dep:tokio"]
+# The commands that run models on a GPU, and `cria serve`. The backends above turn it on.
+gpu = ["dep:cubecl", "dep:cria-server", "dep:tokio"]
 
 [dependencies]
 anyhow = { workspace = true }

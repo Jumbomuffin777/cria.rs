@@ -22,6 +22,29 @@ jobs:
         with:
           components: clippy
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+  # The CPU engine on Apple silicon, which rounds and adds up in its own way.
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: cargo test --workspace --locked
+      - run: cargo clippy --workspace --all-targets --features cria-cli/metal --locked -- -D warnings
+  # The kernels in Metal's language. The runner has a virtual GPU for them.
+  metal:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: >
+          cargo test -p cria-cli --features metal --locked
+          --test rows_on_devices --test blocks_v05_parity
+          --test qwen4_v02_parity --test qwen4_v03_tiers_and_slots
+          --test qwen4_v04_batch --test qwen4_v04_device_state --test qwen4_v04_slots
+          -- --nocapture
+      - run: cargo test -p cria-planner --locked native_adapter_reports_memory_without_cuda -- --ignored --nocapture
   # Small checkpoints in published layouts, against the official code of each model.
   reference:
     runs-on: ubuntu-latest

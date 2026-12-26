@@ -26,5 +26,9 @@ wgpu = { workspace = true }
 [target.'cfg(not(target_vendor = "apple"))'.dependencies]
 ash = { version = "0.38", default-features = false }
 
-[target.'cfg(target_vendor = "apple")'.dependencies]
-objc2-metal = { version = "0.3", default-features = false, features = ["MTLDevice"] }
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", default-features = false }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["CFDictionary", "CFNumber", "CFString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSError", "NSString"] }
+objc2-io-kit = { version = "0.3", default-features = false, features = ["libc"] }
+objc2-metal = { version = "0.3", default-features = false, features = ["MTLComputePipeline", "MTLDevice", "MTLLibrary"] }

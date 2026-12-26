@@ -30,7 +30,8 @@ pub struct ServeArgs {
     /// Name of the model in both APIs. By default it comes from the recipe.
     #[arg(long)]
     name: Option<String>,
-    #[arg(long, default_value = "cuda")]
+    /// `cuda`, `vulkan` or `metal`.
+    #[arg(long, default_value = crate::FAST_BACKEND)]
     backend: String,
     /// GPU to use, by its number in `cria probe`. By default it is the first discrete one.
     #[arg(long)]

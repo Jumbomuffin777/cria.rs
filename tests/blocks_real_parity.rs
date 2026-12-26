@@ -3,10 +3,12 @@
 //! `CRIA_MODEL` is a download of the model, or a bundle. `CRIA_MODEL_REF` is a folder that
 //! tools/real_reference.py wrote for it.
 
-#![cfg(any(feature = "vulkan", feature = "cuda"))]
+#![cfg(feature = "gpu")]
 
 #[path = "common/blocks.rs"]
 mod common;
+#[path = "common/gpu.rs"]
+mod gpu;
 
 use common::{limits, map, reference, segment, values};
 use cria_kernels::batch::attention::PageFormat;
@@ -78,20 +80,7 @@ fn published_weights_agree(device: &str, client: Client) {
     }
 }
 
-#[cfg(feature = "cuda")]
-#[test]
-#[ignore = "needs published weights in CRIA_MODEL, and logits of the official code in CRIA_MODEL_REF"]
-fn published_weights_agree_on_cuda() {
-    let device = cubecl::Device::Cuda(cubecl::device::CudaDevice::new(0));
-    published_weights_agree("cuda", device.client());
-}
-
-/// `CUBECL_WGPU_DEFAULT_DEVICE` can choose another GPU.
-#[cfg(feature = "vulkan")]
-#[test]
-#[ignore = "needs published weights in CRIA_MODEL, and logits of the official code in CRIA_MODEL_REF"]
-fn published_weights_agree_on_vulkan() {
-    use cubecl::device::{WgpuBackend, WgpuDevice, WgpuDeviceKind};
-    let device = WgpuDevice::new(WgpuDeviceKind::DefaultDevice).on(WgpuBackend::Vulkan);
-    published_weights_agree("vulkan", cubecl::Device::Wgpu(device).client());
+gpu::gpu_tests! {
+    #[ignore = "needs published weights in CRIA_MODEL, and logits of the official code in CRIA_MODEL_REF"]
+    published_weights_agree: crate::published_weights_agree;
 }

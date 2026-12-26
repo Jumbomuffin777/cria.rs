@@ -21,7 +21,7 @@ client = Anthropic(base_url="http://127.0.0.1:8080", api_key="none")
 message = client.messages.create(model="any", max_tokens=1000, messages=[{"role": "user", "content": "Hi!"}])
 ```
 
-On a computer with several GPUs, `--gpu` takes the number that `cria probe` shows. By default it is the first discrete one.
+On a Mac, build with `--features metal` and leave out `--backend`. On a computer with several GPUs, `--gpu` takes the number that `cria probe` shows. By default it is the first discrete one.
 
 The server has one model, so it accepts any model name and answers with its own. Requests that do not set a temperature use the settings from the checkpoint's `generation_config.json`.
 

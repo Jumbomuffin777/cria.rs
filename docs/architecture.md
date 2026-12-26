@@ -24,7 +24,7 @@ This document captures:
 
 ### 1.2 Exact `cubecl 0.11.4` Feature Flags
 
-Initial v0.1–v0.2 backends are **`cuda` (LLVM → NVPTX)** and **`vulkan` (`wgpu-spirv`)**.
+The first backends were **`cuda` (LLVM → NVPTX)** and **`vulkan` (`wgpu-spirv`)**. Since then, **`metal` (`wgpu-msl`)** runs on Apple silicon.
 
 | Feature Flag | Underlying Crate / Path | Notes |
 |--------------|-------------------------|-------|
@@ -33,7 +33,7 @@ Initial v0.1–v0.2 backends are **`cuda` (LLVM → NVPTX)** and **`vulkan` (`wg
 | `cuda-ptx-wmma` | `cubecl-cuda/ptx-wmma` | Enables PTX WMMA path. |
 | `hip` / `rocm` | `cubecl-hip` | AMD ROCm/HIP runtime (`hip-cpp` and `hip-rocwmma` sub-flags). |
 | `vulkan` | alias for `wgpu-spirv` | `cubecl-wgpu` + `spirv` via `wgpu 30` + `ash`. The kernels need subgroups of at least eight lanes, and a row of a cube is as wide as the smallest subgroup, up to 32. NVIDIA, AMD and [Intel Arc](intel-arc.md) have been checked. `cria` refuses devices with fewer lanes. |
-| `metal` | alias for `wgpu-msl` | In `0.11.4`, `metal` routes through `wgpu-msl`. |
+| `metal` | alias for `wgpu-msl` | `cubecl-wgpu` + `cubecl-cpp`, which writes kernels in Metal's own language for `wgpu 30`. Apple silicon always has 32 lanes. [Checked on an M5 Max](apple-metal.md). |
 | `metal-native` | `cubecl-metal` | Direct Apple Metal runtime without `wgpu` overhead (renamed to `metal` in `0.12`). |
 | `webgpu` / `wgpu` | `cubecl-wgpu` | WebGPU / wgpu backend. |
 | `cpu` | `cubecl-cpu` | LLVM JIT CPU runtime — useful as kernel oracle / CI test runner, **not** used for Tier-2 RAM MoE overflow (our dedicated native SIMD runner handles that). |
@@ -45,7 +45,7 @@ Initial v0.1–v0.2 backends are **`cuda` (LLVM → NVPTX)** and **`vulkan` (`wg
 
 **Crate Feature Hygiene Rule:**
 - `cria-kernels` depends on `cubecl` with `default-features = false, features = ["std", "stdlib"]` (zero runtime crates linked).
-- Only `cria-cli` (and integration test binaries) enable hardware runtime features (`cuda`, `vulkan`, `hip`, `metal-native`, `cpu`).
+- Only `cria-cli` (and integration test binaries) enable hardware runtime features (`cuda`, `vulkan`, `metal`, `hip`, `metal-native`, `cpu`). The first three also turn on `gpu`, which stands for everything that needs a device.
 
 **Dev Build Optimization Rule:**
 Set compiler-crate overrides in the workspace `Cargo.toml` so debug-mode JIT kernel compilation stays fast during tests:

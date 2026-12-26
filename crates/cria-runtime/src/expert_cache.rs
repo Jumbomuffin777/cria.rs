@@ -7,6 +7,7 @@
 //! overlapped with compute.
 
 use crate::RuntimeError;
+use crate::device_memory::upload_buffer;
 use cria_kernels::{
     CpuExpert, NvMatrix, cpu_moe_expert_ffn_nvfp4, launch_grouped_moe_down_reduce_nvfp4,
     launch_grouped_moe_gate_up_swiglu_nvfp4,
@@ -71,7 +72,6 @@ use cria_kernels::{
     launch_grouped_moe_gate_up_swiglu_mxfp4,
 };
 use cria_ocp::OcpBundle;
-use cubecl::bytes::Bytes;
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 use parking_lot::Mutex;
@@ -951,7 +951,7 @@ pub(crate) fn upload_padded_u32(client: &Client, bytes: &[u8]) -> Handle {
 pub(crate) fn upload_parts(client: &Client, parts: &[&[u8]]) -> Handle {
     const PIECE: usize = 1 << 20;
     let len: usize = parts.iter().map(|p| p.len()).sum();
-    let mut out = vec![0u8; len.next_multiple_of(4)];
+    let mut out = upload_buffer(len.next_multiple_of(4));
     let mut rest = &mut out[..];
     let mut pieces = Vec::new();
     for part in parts {
@@ -968,7 +968,7 @@ pub(crate) fn upload_parts(client: &Client, parts: &[&[u8]]) -> Handle {
             .into_iter()
             .for_each(|(to, from)| to.copy_from_slice(from));
     }
-    client.create(Bytes::from_bytes_vec(out))
+    client.create(out)
 }
 
 pub(crate) fn read_f32_handle(client: &Client, handle: Handle) -> Result<Vec<f32>, RuntimeError> {

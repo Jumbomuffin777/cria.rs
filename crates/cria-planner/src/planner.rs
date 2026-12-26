@@ -20,6 +20,8 @@ pub struct TopologyGpu {
     pub free_vram_bytes: Option<u64>,
     pub supports_cuda: bool,
     pub supports_vulkan: bool,
+    /// Its memory is a part of the RAM.
+    pub shares_ram: bool,
 }
 
 /// Commit that stays free for the engine's own host memory and for other programs. A single compiler
@@ -51,6 +53,7 @@ impl MemoryTopology {
                 free_vram_bytes: g.free_vram_bytes,
                 supports_cuda: g.supports_cuda,
                 supports_vulkan: g.supports_vulkan,
+                shares_ram: g.is_integrated,
             })
             .collect();
         Self {
@@ -77,6 +80,7 @@ impl MemoryTopology {
                 free_vram_bytes: None,
                 supports_cuda: true,
                 supports_vulkan: true,
+                shares_ram: false,
             })
             .collect();
         Self {
@@ -625,9 +629,17 @@ pub fn build_plan(
     }
 
     let overflow_experts = routed_experts_total_bytes.saturating_sub(total_hot_expert_vram);
-    let ram_budget = req
-        .ram_budget_override
-        .unwrap_or((topo.total_ram_bytes as f64 * hw.host_tiers.ram_budget_fraction) as u64);
+    let ram_budget = req.ram_budget_override.unwrap_or_else(|| {
+        let all = (topo.total_ram_bytes as f64 * hw.host_tiers.ram_budget_fraction) as u64;
+        // An integrated GPU takes its share from the same memory.
+        let shared = gpu_allocs
+            .iter()
+            .zip(&topo.gpus)
+            .filter(|(_, g)| g.shares_ram);
+        let taken = shared
+            .map(|(a, _)| a.core_weights_bytes + a.kv_and_state_bytes + a.hot_expert_cache_bytes);
+        all.saturating_sub(taken.sum())
+    });
 
     // Batched steps keep all sequence state in VRAM, next to their row buffers.
     let state =
@@ -844,6 +856,25 @@ mod tests {
         assert_eq!(paged.tiers.device_kv_bytes, 2 * recurrent + snapshots);
         assert_eq!(paged.tiers.tier2_ram_bytes, host_kv + paged.tiers.ple_bytes);
         assert_eq!(paged.gpus[0].kv_and_state_bytes, 2 * recurrent + snapshots);
+    }
+
+    #[test]
+    fn an_integrated_gpu_takes_its_share_from_the_ram() {
+        let load = |path: &str| std::fs::read_to_string(format!("../../recipes/{path}")).unwrap();
+        let model = ModelRecipe::from_toml_str(&load("models/qwen4-35b-a3b.toml")).unwrap();
+        let quant = QuantRecipe::from_toml_str(&load("quants/nvfp4-moe-mxfp8-attn.toml")).unwrap();
+        let hw = HardwareRecipe::builtin("apple");
+        let plan = |ram: u64, shares_ram: bool| {
+            let mut topo = MemoryTopology::from_simulated_vram(&[48 << 30], ram << 30, 16.);
+            topo.gpus[0].shares_ram = shares_ram;
+            build_plan(&model, &quant, &hw, &topo, &PlanRequest::default(), None).unwrap()
+        };
+        // Both fit into 64 GiB together, but 36 GiB cannot also hold the n-gram tables.
+        let (roomy, tight) = (plan(64, true), plan(36, true));
+        assert!(roomy.fits_core_in_vram && tight.fits_core_in_vram);
+        assert_eq!(roomy.tiers.ple_tier, TierHint::Ram);
+        assert_eq!(tight.tiers.ple_tier, TierHint::Nvme);
+        assert_eq!(plan(36, false).tiers.ple_tier, TierHint::Ram);
     }
 
     #[test]

@@ -57,6 +57,8 @@ One request, 128 tokens after a prompt of 2,000, without guesses (`--drafter off
 
 For each token of an answer, Dory2.0 reads 10.3 GB of BF16 weights and Muse Glimmer 14.9 GB of four-bit ones. So the B70 reaches 67% of its bandwidth with Dory2.0 and 55% with Muse Glimmer, where unpacking takes longer than reading. The RTX 4090 reaches 70% and only 33%, so its kernel for single rows of four-bit weights can still get faster.
 
+[A Mac with Metal](apple-metal.md#speed) was measured in the same way.
+
 By default, `cria` also guesses tokens from text that repeats. With the prompt of this test, that makes Dory2.0 1.3 times as fast on the B70.
 
 ## Limits

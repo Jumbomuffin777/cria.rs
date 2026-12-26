@@ -3,6 +3,8 @@
 pub mod batch;
 mod blocks;
 mod commit;
+#[cfg(target_os = "macos")]
+mod metal;
 mod nvml;
 pub mod planner;
 pub mod probe;

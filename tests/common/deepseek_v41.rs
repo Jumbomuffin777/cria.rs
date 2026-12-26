@@ -163,8 +163,8 @@ pub fn write(dir: &Path) {
 /// The same, but every plain weight changes by up to a given share of itself, for noise with a given seed.
 /// That stands for the round-off of another device.
 pub fn write_nudged(dir: &Path, nudge: Option<(u64, f32)>) {
-    // With these weights, no activation of the tests lies on the edge between two codes.
-    let mut c = Checkpoint::new(3);
+    // With these weights, no activation of the tests lies near the edge between two codes, on any processor.
+    let mut c = Checkpoint::new(110);
     c.bf16("embed.weight", &[VOCAB, HIDDEN], 0.0, 1.0);
     c.bf16("head.weight", &[VOCAB, HIDDEN], 0.0, 0.2);
     norm(&mut c, "norm".into(), HIDDEN);

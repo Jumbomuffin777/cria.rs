@@ -51,7 +51,8 @@ def test_effort(gpt):
         message = answer.choices[0].message
         assert "Paris" in message.content and answer.choices[0].finish_reason == "stop"
         assert bool(getattr(message, "reasoning_content", None)) == thinks
-        assert (answer.usage.completion_tokens_details.reasoning_tokens > 5) == thinks
+        # With little effort, a thought can be as short as five tokens.
+        assert (answer.usage.completion_tokens_details.reasoning_tokens > 0) == thinks
 
 
 def test_stream(gpt, claude):

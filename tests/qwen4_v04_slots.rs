@@ -1,8 +1,10 @@
 //! Requests that share the device get the same tokens as requests that run alone.
 
-#![cfg(any(feature = "vulkan", feature = "cuda"))]
+#![cfg(feature = "gpu")]
 
 mod common;
+#[path = "common/gpu.rs"]
+mod gpu;
 
 use cria_kernels::batch::attention::PageFormat;
 use cria_runtime::{
@@ -121,7 +123,7 @@ fn sequential(engine: &Arc<GpuEngine>, drafts: usize) -> Box<dyn Executor> {
     ))
 }
 
-fn run(client: Client) {
+fn run(_: &str, client: Client) {
     let (tmp, other) = (TempDir::new().unwrap(), TempDir::new().unwrap());
     let model = common::tiny_qwen4(0);
     let bundle = common::pack(&tmp, &model, "nvfp4");
@@ -296,18 +298,6 @@ fn run(client: Client) {
     assert!(slots.metrics().steps < ANSWER);
 }
 
-#[cfg(feature = "cuda")]
-#[test]
-fn sharing_the_device_changes_no_token_cuda() {
-    run(cubecl::Device::Cuda(cubecl::device::CudaDevice::new(0)).client());
-}
-
-#[cfg(feature = "vulkan")]
-#[test]
-fn sharing_the_device_changes_no_token_vulkan() {
-    run(cubecl::Device::Wgpu(
-        cubecl::device::WgpuDevice::new(cubecl::device::WgpuDeviceKind::DefaultDevice)
-            .on(cubecl::device::WgpuBackend::Vulkan),
-    )
-    .client());
+gpu::gpu_tests! {
+    sharing_the_device_changes_no_token: crate::run;
 }

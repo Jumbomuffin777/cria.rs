@@ -1,7 +1,10 @@
 //! Device-resident Qwen4 state against direct host math on every compiled backend.
 //! Shapes are deliberately uneven, so swapped dimensions cannot cancel out.
 
-#![cfg(any(feature = "vulkan", feature = "cuda"))]
+#![cfg(feature = "gpu")]
+
+#[path = "common/gpu.rs"]
+mod gpu;
 
 use cria_kernels::recurrent::{DeltaNetWeights, DeviceDeltaNet, DeviceLexical, LexicalWeights};
 use cria_kernels::sparse_attention::{DeviceQsa, QsaNorms, QsaShape};
@@ -395,7 +398,7 @@ fn routing_matches_host(c: &Client) {
     }
 }
 
-fn run(c: Client) {
+fn run(_: &str, c: Client) {
     routing_matches_host(&c);
     deltanet_does_not_drift(&c);
     exponential_is_accurate(&c);
@@ -428,18 +431,6 @@ fn run(c: Client) {
     sparse_attention_matches_host(&c, qwen4, 2100, &checks);
 }
 
-#[cfg(feature = "cuda")]
-#[test]
-fn device_state_matches_host_cuda() {
-    run(cubecl::Device::Cuda(cubecl::device::CudaDevice::new(0)).client());
-}
-
-#[cfg(feature = "vulkan")]
-#[test]
-fn device_state_matches_host_vulkan() {
-    run(cubecl::Device::Wgpu(
-        cubecl::device::WgpuDevice::new(cubecl::device::WgpuDeviceKind::DefaultDevice)
-            .on(cubecl::device::WgpuBackend::Vulkan),
-    )
-    .client());
+gpu::gpu_tests! {
+    device_state_matches_host: crate::run;
 }

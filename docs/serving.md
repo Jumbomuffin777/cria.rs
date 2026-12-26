@@ -27,7 +27,7 @@ Experts that run on the CPU are the exception. The CPU adds in another order, so
 
 All buffers are allocated at start and never grow or move. A plan lists them to the byte, next to weights and experts.
 
-Plans start from the memory that no other program uses. On Windows only the management library knows it: `cuMemGetInfo` reported 23.0 GiB free on a card where other programs left 19.1. NVIDIA recipes keep 1.5 GiB in reserve, because CUDA becomes about five times slower once Windows has to move its memory. `--vram-budget 14G` leaves more for others. It cannot raise the limit.
+Plans start from the memory that no other program uses. On Windows only the management library knows it: `cuMemGetInfo` reported 23.0 GiB free on a card where other programs left 19.1. NVIDIA recipes keep 1.5 GiB in reserve, because CUDA becomes about five times slower once Windows has to move its memory. `--vram-budget 14G` leaves more for others. It cannot raise the limit. The GPU of a Mac shares the RAM with all programs, so there a plan starts from [what both have left](apple-metal.md#memory).
 
 Windows also backs every byte of VRAM with a byte of its commit limit, which is RAM plus page file. A plan therefore leaves 8 GiB of that to other programs, and says so when it is the tighter limit.
 

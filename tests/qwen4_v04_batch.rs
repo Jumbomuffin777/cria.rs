@@ -1,8 +1,10 @@
 //! Batched steps against the single-token path, and against themselves in other batch shapes.
 
-#![cfg(any(feature = "vulkan", feature = "cuda"))]
+#![cfg(feature = "gpu")]
 
 mod common;
+#[path = "common/gpu.rs"]
+mod gpu;
 
 use cria_kernels::batch::attention::{
     AttentionBuffers, AttentionStep, PAGE, PageFormat, PageLayout, TAIL, attention_columns,
@@ -453,7 +455,7 @@ fn recording_beside_another_engine(
 }
 
 /// Tuning measures once, is found by the next start, and does not change what a step computes.
-fn tuned_kernels_keep_the_results(client: Client) {
+fn tuned_kernels_keep_the_results(_: &str, client: Client) {
     let tmp = TempDir::new().unwrap();
     let model = common::tiny_qwen4(0);
     let bundle = common::pack(&tmp, &model, "nvfp4");
@@ -520,7 +522,7 @@ fn tuned_kernels_keep_the_results(client: Client) {
     assert_eq!((again.measured, again.cached), (report.measured, 0));
 }
 
-fn run(client: Client) {
+fn run(_: &str, client: Client) {
     for (inject, quant) in [(2, "nvfp4"), (0, "mxfp4")] {
         let tmp = TempDir::new().unwrap();
         let model = common::tiny_qwen4(inject);
@@ -714,38 +716,7 @@ fn run(client: Client) {
     fp8_codes_are_read_right(&client);
 }
 
-#[cfg(feature = "cuda")]
-fn cuda() -> Client {
-    cubecl::Device::Cuda(cubecl::device::CudaDevice::new(0)).client()
-}
-
-#[cfg(feature = "vulkan")]
-fn vulkan() -> Client {
-    let gpu = cubecl::device::WgpuDeviceKind::DefaultDevice;
-    let device = cubecl::device::WgpuDevice::new(gpu).on(cubecl::device::WgpuBackend::Vulkan);
-    cubecl::Device::Wgpu(device).client()
-}
-
-#[cfg(feature = "cuda")]
-#[test]
-fn batch_matches_single_tokens_cuda() {
-    run(cuda());
-}
-
-#[cfg(feature = "vulkan")]
-#[test]
-fn batch_matches_single_tokens_vulkan() {
-    run(vulkan());
-}
-
-#[cfg(feature = "cuda")]
-#[test]
-fn tuned_kernels_keep_the_results_cuda() {
-    tuned_kernels_keep_the_results(cuda());
-}
-
-#[cfg(feature = "vulkan")]
-#[test]
-fn tuned_kernels_keep_the_results_vulkan() {
-    tuned_kernels_keep_the_results(vulkan());
+gpu::gpu_tests! {
+    batch_matches_single_tokens: crate::run;
+    tuned_kernels_keep_the_results: crate::tuned_kernels_keep_the_results;
 }

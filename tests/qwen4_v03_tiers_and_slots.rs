@@ -8,38 +8,42 @@
 //!    - KV quantization formats (`Fp16`, `Fp8E4m3`, `Int8`) exact warm==cold parity
 //! 4. Real Hugging Face `tokenizer.json` (`tokenizers = "1.0"`) + Jinja2 chat template E2E.
 
+#[cfg(feature = "gpu")]
+#[path = "common/gpu.rs"]
+mod gpu;
+
 use cria_kernels::{
     cpu_moe_expert_ffn_mxfp4, detect_cpu_simd_isa, dot_mxfp4_row_scalar, dot_mxfp8_row_scalar,
     matvec_mxfp4_cpu, matvec_mxfp8_cpu,
 };
-#[cfg(any(feature = "vulkan", feature = "cuda"))]
+#[cfg(feature = "gpu")]
 use cria_ocp::{OcpBundle, PackOptions, open_source, pack_bundle};
 use cria_ocp::{dequantize_tensor, quantize_tensor};
 use cria_recipes::QuantFormat;
-#[cfg(any(feature = "vulkan", feature = "cuda"))]
+#[cfg(feature = "gpu")]
 use cria_recipes::{ModelRecipe, QuantRecipe};
-#[cfg(any(feature = "vulkan", feature = "cuda"))]
+#[cfg(feature = "gpu")]
 use cria_runtime::{
     ChatMessage, CriaTokenizer, GpuEngine, KvCacheFormat, Limits, Qwen4State, Request,
     SequentialExecutor, SlotConfig, SlotManager, TieredExpertConfig, kl_divergence, top1_argmax,
 };
-#[cfg(any(feature = "vulkan", feature = "cuda"))]
+#[cfg(feature = "gpu")]
 use half::bf16;
-#[cfg(any(feature = "vulkan", feature = "cuda"))]
+#[cfg(feature = "gpu")]
 use safetensors::tensor::{Dtype, TensorView};
-#[cfg(any(feature = "vulkan", feature = "cuda"))]
+#[cfg(feature = "gpu")]
 use std::path::{Path, PathBuf};
-#[cfg(any(feature = "vulkan", feature = "cuda"))]
+#[cfg(feature = "gpu")]
 use std::sync::Arc;
-#[cfg(any(feature = "vulkan", feature = "cuda"))]
+#[cfg(feature = "gpu")]
 use tempfile::TempDir;
 
-#[cfg(any(feature = "vulkan", feature = "cuda"))]
+#[cfg(feature = "gpu")]
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
 }
 
-#[cfg(any(feature = "vulkan", feature = "cuda"))]
+#[cfg(feature = "gpu")]
 fn synthetic_values(seed: usize, len: usize) -> Vec<f32> {
     (0..len)
         .map(|i| {
@@ -49,12 +53,12 @@ fn synthetic_values(seed: usize, len: usize) -> Vec<f32> {
         .collect()
 }
 
-#[cfg(any(feature = "vulkan", feature = "cuda"))]
+#[cfg(feature = "gpu")]
 fn build_tiny_qwen4_bundle(tmp: &TempDir) -> (ModelRecipe, Arc<OcpBundle>) {
     build_with_quant(tmp, "mxfp4")
 }
 
-#[cfg(any(feature = "vulkan", feature = "cuda"))]
+#[cfg(feature = "gpu")]
 fn build_with_quant(tmp: &TempDir, quant_name: &str) -> (ModelRecipe, Arc<OcpBundle>) {
     let root = repo_root();
     let model =
@@ -62,7 +66,7 @@ fn build_with_quant(tmp: &TempDir, quant_name: &str) -> (ModelRecipe, Arc<OcpBun
     build_model(tmp, model, quant_name)
 }
 
-#[cfg(any(feature = "vulkan", feature = "cuda"))]
+#[cfg(feature = "gpu")]
 fn build_model(
     tmp: &TempDir,
     model: ModelRecipe,
@@ -261,7 +265,7 @@ fn cpu_simd_mxfp4_and_mxfp8_exact_parity() {
     );
 }
 
-#[cfg(any(feature = "vulkan", feature = "cuda"))]
+#[cfg(feature = "gpu")]
 fn run_tiered_expert_test(backend_name: &str, client: cubecl::client::Client) {
     let tmp = TempDir::new().unwrap();
     for format in ["nvfp4", "mxfp4"] {
@@ -325,7 +329,7 @@ fn run_tiered_expert_test(backend_name: &str, client: cubecl::client::Client) {
 }
 
 /// A greedy request whose last logits are compared.
-#[cfg(any(feature = "vulkan", feature = "cuda"))]
+#[cfg(feature = "gpu")]
 fn with_logits(prompt: &[u32], max_new_tokens: usize) -> Request {
     Request {
         prompt: prompt.to_vec(),
@@ -336,7 +340,7 @@ fn with_logits(prompt: &[u32], max_new_tokens: usize) -> Request {
 }
 
 /// Slots over the token-by-token path, which every model supports.
-#[cfg(any(feature = "vulkan", feature = "cuda"))]
+#[cfg(feature = "gpu")]
 fn slot_manager(
     engine: &Arc<GpuEngine>,
     slots: usize,
@@ -359,7 +363,7 @@ fn slot_manager(
     SlotManager::new(Box::new(executor), SlotConfig::default())
 }
 
-#[cfg(any(feature = "vulkan", feature = "cuda"))]
+#[cfg(feature = "gpu")]
 fn run_radix_8_slots_test(backend_name: &str, client: cubecl::client::Client) {
     let tmp = TempDir::new().unwrap();
     let (model, ocp) = build_tiny_qwen4_bundle(&tmp);
@@ -473,7 +477,7 @@ fn run_radix_8_slots_test(backend_name: &str, client: cubecl::client::Client) {
     }
 }
 
-#[cfg(any(feature = "vulkan", feature = "cuda"))]
+#[cfg(feature = "gpu")]
 fn run_hf_tokenizer_e2e_test(backend_name: &str, client: cubecl::client::Client) {
     let tmp = TempDir::new().unwrap();
     let (model, ocp) = build_tiny_qwen4_bundle(&tmp);
@@ -568,62 +572,8 @@ fn run_hf_tokenizer_e2e_test(backend_name: &str, client: cubecl::client::Client)
     assert!(tok.eos_token_ids().contains(&2));
 }
 
-#[cfg(feature = "vulkan")]
-#[test]
-fn tiered_expert_hierarchy_constrained_budget_vulkan() {
-    let client = cubecl::Device::Wgpu(
-        cubecl::device::WgpuDevice::new(cubecl::device::WgpuDeviceKind::DefaultDevice)
-            .on(cubecl::device::WgpuBackend::Vulkan),
-    )
-    .client();
-    run_tiered_expert_test("vulkan", client);
-}
-
-#[cfg(feature = "cuda")]
-#[test]
-fn tiered_expert_hierarchy_constrained_budget_cuda() {
-    let client = cubecl::Device::Cuda(cubecl::device::CudaDevice::new(0)).client();
-    run_tiered_expert_test("cuda", client);
-}
-
-#[cfg(feature = "vulkan")]
-#[test]
-fn radix_prefix_8_slots_bit_exact_and_reuse_vulkan() {
-    let client = cubecl::Device::Wgpu(
-        cubecl::device::WgpuDevice::new(cubecl::device::WgpuDeviceKind::DefaultDevice)
-            .on(cubecl::device::WgpuBackend::Vulkan),
-    )
-    .client();
-    run_radix_8_slots_test("vulkan", client);
-}
-
-#[cfg(feature = "cuda")]
-#[test]
-fn radix_prefix_8_slots_bit_exact_and_reuse_cuda() {
-    let client = cubecl::Device::Cuda(cubecl::device::CudaDevice::new(0)).client();
-    run_radix_8_slots_test("cuda", client);
-}
-
-#[cfg(feature = "vulkan")]
-#[test]
-fn hf_tokenizer_and_chat_template_e2e_vulkan() {
-    let client = cubecl::Device::Wgpu(
-        cubecl::device::WgpuDevice::new(cubecl::device::WgpuDeviceKind::DefaultDevice)
-            .on(cubecl::device::WgpuBackend::Vulkan),
-    )
-    .client();
-    run_hf_tokenizer_e2e_test("vulkan", client);
-}
-
-#[cfg(feature = "cuda")]
-#[test]
-fn hf_tokenizer_and_chat_template_e2e_cuda() {
-    let client = cubecl::Device::Cuda(cubecl::device::CudaDevice::new(0)).client();
-    run_hf_tokenizer_e2e_test("cuda", client);
-}
-
-#[cfg(any(feature = "vulkan", feature = "cuda"))]
-fn stabilization(client: cubecl::client::Client) {
+#[cfg(feature = "gpu")]
+fn stabilization(_: &str, client: cubecl::client::Client) {
     use cria_recipes::{AttentionKind, LayerKind, Qwen4Config, ResidualKind};
     let fixture = || {
         ModelRecipe::from_file(repo_root().join("recipes/models/qwen4-tiny-fixture.toml")).unwrap()
@@ -755,19 +705,10 @@ fn stabilization(client: cubecl::client::Client) {
     }
 }
 
-#[cfg(feature = "cuda")]
-#[test]
-fn stabilization_cuda() {
-    stabilization(cubecl::Device::Cuda(cubecl::device::CudaDevice::new(0)).client());
-}
-#[cfg(feature = "vulkan")]
-#[test]
-fn stabilization_vulkan() {
-    stabilization(
-        cubecl::Device::Wgpu(
-            cubecl::device::WgpuDevice::new(cubecl::device::WgpuDeviceKind::DefaultDevice)
-                .on(cubecl::device::WgpuBackend::Vulkan),
-        )
-        .client(),
-    );
+#[cfg(feature = "gpu")]
+gpu::gpu_tests! {
+    tiered_expert_hierarchy_constrained_budget: crate::run_tiered_expert_test;
+    radix_prefix_8_slots_bit_exact_and_reuse: crate::run_radix_8_slots_test;
+    hf_tokenizer_and_chat_template_e2e: crate::run_hf_tokenizer_e2e_test;
+    stabilization: crate::stabilization;
 }
